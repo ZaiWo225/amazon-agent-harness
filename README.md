@@ -1,5 +1,7 @@
 # Amazon Agent Harness — P0
 
+产品方向已明确为专注电商运营的 Agent，沿用现有窗口布局；左侧增加“数据管理”，覆盖产品资料和完成的 Listing 文案。当前仅完成 [数据管理规划](docs/DATA-MANAGEMENT-PLAN-2026-11-12.md)，界面品牌与管理页面尚未实现。Harness 是底层框架。
+
 2026-11-12。独立的技术验证项目，原项目位于 `E:/AI-Workspace/amazon agent`。没有导入真实产品或执行正式切换。
 
 ## 安装与启动
