@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { commerceResponse, registerCommerceUI, DATA_PATH } from '../src/commerce-ui.mjs';
+
+test('native module pairs a sidebar entry with a main panel and preserves return-to-chat action', () => {
+  let plugin;
+  const React = { createElement: (type, props, ...children) => ({ type, props, children }) };
+  vm.runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {
+    window: { __ModuleLoader__: { load: ({ factory }) => { plugin = factory(name => {
+      assert.equal(name, 'react'); return React;
+    }); } } },
+  });
+  const registrations = [];
+  let selected = 'amazon-data';
+  plugin.apply({
+    slots: { inject: (_name, callback) => callback(), register: (entry, component) => { registrations.push({ entry, component }); } },
+    layout: { selectPanel: id => { selected = id; } }, effect: () => {},
+  });
+  const nav = registrations.find(x => x.entry.name === 'sidebar.panellist');
+  const panel = registrations.find(x => x.entry.name === 'main');
+  assert.equal(nav.entry.id, panel.entry.key);
+  assert.equal(nav.entry.label, '数据管理');
+  const props = panel.entry.inject();
+  const rendered = panel.component(props);
+  const frame = rendered.children.find(child => child?.type === 'iframe');
+  assert.equal(frame.props.src, DATA_PATH);
+  assert.equal(frame.props.sandbox.includes('allow-same-origin'), false);
+  props.onBack();
+  assert.equal(selected, null);
+  assert.equal(registrations.filter(x => x.entry.name.startsWith('sidebar.brand')).length, 2);
+});
+
+test('demo asset has a static restricted route, explicit sample notice and valid script; disposal unregisters it', async () => {
+  let route, disposed = false, cleanup;
+  registerCommerceUI({ webServer: { register: entry => { route = entry; return () => { disposed = true; }; } }, effect: effect => { cleanup = effect(); } });
+  assert.equal(route.kind, 'exact');
+  assert.equal(route.path, DATA_PATH);
+  const response = await commerceResponse();
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.match(response.headers.get('content-security-policy'), /default-src 'none'/);
+  const html = await response.text();
+  assert.match(html, /未写入真实产品库/);
+  new vm.Script(html.split('<script>')[1].split('</script>')[0]);
+  cleanup();
+  assert.equal(disposed, true);
+});

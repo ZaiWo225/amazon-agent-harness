@@ -1,10 +1,12 @@
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { createProbeStore } from './probe-store.mjs';
 import { resolve } from 'node:path';
+import { registerCommerceUI } from './commerce-ui.mjs';
 
 export const name = 'amazon-p0-synthetic';
-export const inject = ['tools'];
+export const inject = ['tools', 'webServer'];
 export function apply(ctx) {
+  registerCommerceUI(ctx);
   const store = createProbeStore(resolve(import.meta.dirname, '../data/probe'));
   const output = {
     schema: { type: 'string' },

@@ -4,3 +4,8 @@
 - id: session-telemetry-otel
   config:
     mode: DISABLED
+- id: ui-brand-official
+  disabled: true
+- id: ui-theme
+  config:
+    preference: light
