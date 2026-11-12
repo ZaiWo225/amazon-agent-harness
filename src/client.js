@@ -21,11 +21,47 @@ window.__ModuleLoader__.load({
           h(DataIcon), h('strong', { style: { fontSize: 14 } }, '数据管理'),
           h('span', { style: { marginLeft: 'auto', fontSize: 11, color: '#899287' } }, '示例模式 · 尚未连接产品库'),
           h('button', { type: 'button', onClick: onBack, style: { color: '#326957', padding: '6px 10px', border: '1px solid #e0e6dc', borderRadius: 6, background: '#f8faf6', fontSize: 12 } }, '返回对话')),
-        h('iframe', { title: '电商数据管理', src: '/commerce/data', sandbox: 'allow-scripts allow-forms', style: { border: 0, width: '100%', flex: '1 1 0', minHeight: 0 } }));
+        h('iframe', { title: '电商数据管理', src: '/commerce/data', sandbox: 'allow-scripts allow-forms allow-downloads', style: { border: 0, width: '100%', flex: '1 1 0', minHeight: 0 } }));
     }
     return {
       inject: ['slots', 'layout'],
       apply(ctx) {
+        ctx.effect(() => {
+          const receive = async event => {
+            const frame = document.querySelector('iframe[title="电商数据管理"]');
+            if (!frame || event.source !== frame.contentWindow || event.origin !== 'null') return;
+            const message = event.data;
+            if (message?.type !== 'listing-request' || !Number.isSafeInteger(message.requestId)) return;
+            let reply;
+            try {
+              if (!['read', 'save', 'download'].includes(message.body?.action) || !['uk', 'de'].includes(message.body.id)) throw new Error('无效的 Listing 操作');
+              const isDownload = message.body.action === 'download';
+              const body = JSON.stringify({ ...message.body, action: isDownload ? 'read' : message.body.action });
+              if (body.length > 100000) throw new Error('文案过大');
+              const response = await fetch('/api/commerce/listing', {
+                method: 'POST', headers: { 'content-type': 'application/json' }, body,
+              });
+              const result = await response.json();
+              if (!response.ok) throw new Error(result.error || '无法读取保存状态，请刷新登录后重试');
+              if (isDownload) {
+                if (!result.entry) throw new Error('该版本不存在，请先保存 HTML');
+                if (result.entry.hash !== message.body.hash) throw new Error('保存版本已变化，请关闭并重新预览后下载');
+                const url = URL.createObjectURL(new Blob([result.entry.html], { type: 'text/html;charset=utf-8' }));
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `Listing-DEMO-GY-20-${message.body.id.toUpperCase()}${message.body.previous ? '-previous' : ''}.html`;
+                document.body.append(link);
+                link.click();
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 30000);
+              }
+              reply = { result };
+            } catch (error) { reply = { error: error.message }; }
+            frame.contentWindow.postMessage({ type: 'listing-result', requestId: message.requestId, ...reply }, '*');
+          };
+          window.addEventListener('message', receive);
+          return () => window.removeEventListener('message', receive);
+        });
         ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark' }, Mark));
         ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name' }, Brand));
         ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, Mark));

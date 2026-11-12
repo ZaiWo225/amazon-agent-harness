@@ -33,8 +33,13 @@ test('native module pairs a sidebar entry with a main panel and preserves return
 });
 
 test('demo asset has a static restricted route, explicit sample notice and valid script; disposal unregisters it', async () => {
-  let route, disposed = false, cleanup;
-  registerCommerceUI({ webServer: { register: entry => { route = entry; return () => { disposed = true; }; } }, effect: effect => { cleanup = effect(); } });
+  let route, api, disposed = false;
+  const cleanups = [];
+  registerCommerceUI({
+    webServer: { register: entry => { route = entry; return () => { disposed = true; }; } },
+    connection: { fetch: { register: entry => { api = entry; return () => {}; } } },
+    effect: effect => { cleanups.push(effect()); },
+  });
   assert.equal(route.kind, 'exact');
   assert.equal(route.path, DATA_PATH);
   const response = await commerceResponse();
@@ -43,6 +48,34 @@ test('demo asset has a static restricted route, explicit sample notice and valid
   const html = await response.text();
   assert.match(html, /未写入真实产品库/);
   new vm.Script(html.split('<script>')[1].split('</script>')[0]);
-  cleanup();
+  assert.equal(api.path, '/api/commerce/listing');
+  assert.deepEqual(api.methods, ['POST']);
+  cleanups.forEach(cleanup => cleanup());
   assert.equal(disposed, true);
+});
+
+test('message bridge rejects other frames and binds downloads to the previewed hash', async () => {
+  let plugin, receive, calls = 0;
+  const frameWindow = { postMessage() {} };
+  const frame = { contentWindow: frameWindow };
+  const context = {
+    window: {
+      __ModuleLoader__: { load: ({ factory }) => { plugin = factory(() => ({ createElement() {} })); } },
+      addEventListener: (_name, handler) => { receive = handler; }, removeEventListener() {},
+    },
+    document: { querySelector: selector => selector.startsWith('iframe') ? frame : {}, title: '' },
+    MutationObserver: class { observe() {} disconnect() {} },
+    fetch: async () => { calls++; return { ok: true, json: async () => ({ entry: { hash: 'new' } }) }; },
+    Number, JSON, Error,
+  };
+  vm.runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), context);
+  plugin.apply({ slots: { inject() {} }, effect: effect => effect() });
+  const data = { type: 'listing-request', requestId: 1, body: { action: 'download', id: 'uk', hash: 'old' } };
+  await receive({ source: {}, origin: 'null', data });
+  assert.equal(calls, 0);
+  let reply;
+  frameWindow.postMessage = message => { reply = message; };
+  await receive({ source: frameWindow, origin: 'null', data });
+  assert.equal(calls, 1);
+  assert.match(reply.error, /版本已变化/);
 });

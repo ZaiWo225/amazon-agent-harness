@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { registerCommerceUI } from './commerce-ui.mjs';
 
 export const name = 'amazon-p0-synthetic';
-export const inject = ['tools', 'webServer'];
+export const inject = ['tools', 'webServer', 'connection'];
 export function apply(ctx) {
   registerCommerceUI(ctx);
   const store = createProbeStore(resolve(import.meta.dirname, '../data/probe'));

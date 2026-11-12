@@ -4,6 +4,8 @@
 
 2026-11-12。独立的技术验证项目，原项目位于 `E:/AI-Workspace/amazon agent`。没有导入真实产品或执行正式切换。
 
+Listing 新增完整 HTML 的本地保存、预览与下载，按参考版式生成，保留当前与上一版；目前仍仅支持隔离示例文案。见 [Listing HTML 说明](docs/LISTING-HTML-2026-11-12.md)。
+
 ## 安装与启动
 
 Node >=24.9.0；本机验证 Node 24.14.0。上游及依赖版本见 upstream.json 和 package-lock.json。
