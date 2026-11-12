@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/deepseek-ai/deepseek-harness",
+  "package": "@deepseek-ai/dsh",
+  "version": "0.2.2-rc.1",
+  "tag": "dsh-v0.2.2-rc.1",
+  "commit": "66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db",
+  "selected_on": "2026-11-12",
+  "note": "Release tag resolved with git ls-remote. npm package integrity is recorded separately by package-lock.json; tag lookup alone does not attest byte-for-byte release provenance."
+}

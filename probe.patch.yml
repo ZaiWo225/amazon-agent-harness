@@ -1,0 +1,6 @@
+- insert:
+    - id: amazon-p0-synthetic
+      name: 'E:/AI-Workspace/amazon-agent-harness/src/plugin.mjs'
+- id: session-telemetry-otel
+  config:
+    mode: DISABLED

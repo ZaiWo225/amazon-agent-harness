@@ -1,0 +1,7 @@
+node_modules/
+.harness-home/
+.env
+.env.*
+test-results/
+data/
+*.log

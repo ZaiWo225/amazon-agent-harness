@@ -1,0 +1,45 @@
+# Amazon Agent Harness — P0
+
+2026-11-12。独立的技术验证项目，原项目位于 `E:/AI-Workspace/amazon agent`。没有导入真实产品或执行正式切换。
+
+## 安装与启动
+
+Node >=24.9.0；本机验证 Node 24.14.0。上游及依赖版本见 upstream.json 和 package-lock.json。
+
+```powershell
+npm ci
+./start-p0.ps1
+```
+
+本地端口为 3081，打开进程输出的带本地认证 token 的 URL；不要分享这个 URL。运行目录为本项目 `.harness-home`，首次建立专用 amazon-p0 Profile。启动脚本关闭会话遥测，使用原生 Web 和外部插件 overlay。overlay 当前使用本机绝对路径，移动目录后需要更新。
+
+模型需要调用进程的 `DEEPSEEK_API_KEY`，或按 Harness 原生模型设置配置。现有验证进程从原项目私有模型配置中只读取 API key 并通过进程环境传入；没有提交或打印密钥。新终端不会自动继承该配置，启动脚本不会自动读取原项目凭据。
+
+## 实际通过的检查
+
+- npm 安装 654 包，`dsh --version` 为 0.2.2-rc.1。发布标签 commit 为 66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db；标签映射不等于对发布包源码的独立重现构建。
+- Windows 原生 Web 加载并通过本地 token 认证，自定义插件成功挂载。
+- 真实 DeepSeek-V4.1-Flash 从网页调用 amazon_p0_read，读取 P0-SYNTHETIC、数量 1、revision 0。
+- 网页调用 amazon_p0_update 将数量改成 2，重复同一 operationId/参数，再读取数量 2、revision 1。网页轨迹确认两次工具调用，文件核对只有一份收据。
+- 重启真实 Web 进程后，原会话恢复；真实模型重放旧 operationId 和 expectedRevision=0，返回原收据，最终数量 2、revision 1。
+- 独立验证实例在 3082 启动，PTY 发送 Ctrl+C 时日志出现 `amazon-p0: plugin disposed`；随后该端口无监听。验证的是关闭时资源清理，不是热卸载。
+- `node --test tests/probe-store.test.mjs` 1 个综合测试通过：数量写入、重复请求、参数冲突、过期 revision、独立进程读回、特殊操作 ID 重放。`node --check` 通过。
+
+## P0 尚未全部关闭的关卡
+
+这份验证完成了 P0 基础启动和合成工具闭环，不能视为生产业务迁移通过。
+
+- 探针采用单个 JSON 文件与原子 rename，不是 PostgreSQL。PostgreSQL 未安装/集成，收据及 outbox 的数据库事务尚未实现。
+- 探针每次写入使用排他锁文件，异常退出后可能遗留锁；未实现自动恢复、目录 fsync 或断电保证，不用于真实业务。
+- 通用工具权限尚未收敛为电商工具白名单；本轮模型按明确指令仅调用两个合成工具，但这不等于服务端权限隔离已验收。生产资料未挂载。
+- 每任务模型请求数、时限、辅助请求累计预算尚未按旧系统契约接入。
+- 外部 mjs/overlay 修改没有观察到卸载回调；热重载未验收。资源清理仅通过受控进程关闭验证。
+- 没有运行 Harness 上游全量测试、原项目全量测试或正式数据库恢复演练。未修改旧业务代码。
+
+下一步先补齐工具白名单、预算及插件生命周期验证，再接 PostgreSQL 的最小业务事务/收据/outbox。业务语言整体重写仍为待验证选择。
+
+## 证据与审查
+
+旧项目忽略目录 `test-results/` 下保存 harness-p0-install.log、harness-p0-web.log、harness-p0-restart.log、harness-p0-web-write.jpg、harness-p0-restart.jpg。日志可能包含本地认证 URL，不入 Git。关闭验证结果写在本说明，原始 PTY 输出留在执行记录。
+
+已审查插件、存储与测试：修正普通对象 receipt 键对 `__proto__` 的处理并增加重放验证；明确文件锁崩溃限制。原生网页读写为修正前完成的普通 operationId 流程，修正后通过独立单元验证；未将此描述成 PostgreSQL 或全项目验收。

@@ -1,0 +1,29 @@
+import { defineTool } from '@deepseek-ai/dsh-tools';
+import { createProbeStore } from './probe-store.mjs';
+import { resolve } from 'node:path';
+
+export const name = 'amazon-p0-synthetic';
+export const inject = ['tools'];
+export function apply(ctx) {
+  const store = createProbeStore(resolve(import.meta.dirname, '../data/probe'));
+  const output = {
+    schema: { type: 'string' },
+    render: (_args, value) => [{ type: 'text', text: value }],
+  };
+  ctx.tools.register(defineTool({
+    name: 'amazon_p0_read', description: 'Read the isolated synthetic P0 SKU. No real product data.',
+    parameters: {}, output,
+    async execute() { return JSON.stringify(store.read()); },
+  }));
+  ctx.tools.register(defineTool({
+    name: 'amazon_p0_update', description: 'Update isolated synthetic quantity only when the user explicitly requests it. Read current revision first. Reuse operationId for retries.',
+    parameters: {
+      operationId: { type: 'string', required: true },
+      quantity: { type: 'number', required: true },
+      expectedRevision: { type: 'number', required: true },
+    }, output,
+    async execute(args) { return JSON.stringify(store.update(args)); },
+  }));
+  console.info('amazon-p0: synthetic tools loaded');
+  ctx.effect(() => () => console.info('amazon-p0: plugin disposed'));
+}
