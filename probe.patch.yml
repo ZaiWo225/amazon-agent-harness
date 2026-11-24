@@ -1,9 +1,13 @@
 - insert:
+    - id: amazon-execution-policy
+      name: 'E:/AI-Workspace/amazon-agent-harness/src/execution-policy.mjs'
     - id: amazon-p0-synthetic
       name: 'E:/AI-Workspace/amazon-agent-harness/src/plugin.mjs'
 - id: session-telemetry-otel
   config:
     mode: DISABLED
+- id: session-log-deepseek
+  disabled: true
 - id: ui-brand-official
   disabled: true
 - id: ui-theme

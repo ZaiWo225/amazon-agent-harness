@@ -6,6 +6,8 @@
 
 Listing 新增完整 HTML 的本地保存、预览与下载，按参考版式生成，保留当前与上一版；目前仍仅支持隔离示例文案。见 [Listing HTML 说明](docs/LISTING-HTML-2026-11-12.md)。
 
+PostgreSQL 试运行通过同一个原生聊天入口连接隔离数据库。使用指定试验数据库的 `AMAZON_P1_DATABASE_URL` 后运行 `./start-p0.ps1 -PostgresPilot`。进度与复验方式见 [PostgreSQL 合成闭环](docs/POSTGRES-PILOT-2026-11-24.md)。
+
 ## 安装与启动
 
 Node >=24.9.0；本机验证 Node 24.14.0。上游及依赖版本见 upstream.json 和 package-lock.json。

@@ -2,11 +2,17 @@ import { defineTool } from '@deepseek-ai/dsh-tools';
 import { createProbeStore } from './probe-store.mjs';
 import { resolve } from 'node:path';
 import { registerCommerceUI } from './commerce-ui.mjs';
+import { registerPostgresTools } from './postgres-tools.mjs';
 
 export const name = 'amazon-p0-synthetic';
 export const inject = ['tools', 'webServer', 'connection'];
-export function apply(ctx) {
+export async function apply(ctx) {
   registerCommerceUI(ctx);
+  if (process.env.AMAZON_P1_DATABASE_URL) {
+    await registerPostgresTools(ctx, process.env.AMAZON_P1_DATABASE_URL);
+    console.info('amazon-p1: PostgreSQL synthetic tools loaded');
+    return;
+  }
   const store = createProbeStore(resolve(import.meta.dirname, '../data/probe'));
   const output = {
     schema: { type: 'string' },

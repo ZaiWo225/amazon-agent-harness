@@ -1,14 +1,27 @@
+param([switch]$PostgresPilot)
+
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
-$env:DSH_HOME = Join-Path $PSScriptRoot '.harness-home'
+$profile = 'amazon-p0'
+$port = 3081
+$runtimeHome = '.harness-home'
+if ($PostgresPilot) {
+    if (-not $env:AMAZON_P1_DATABASE_URL) { throw 'Set AMAZON_P1_DATABASE_URL to an isolated test database.' }
+    $profile = 'amazon-p1'
+    $port = 3083
+    $runtimeHome = 'test-results/p1-harness-home'
+} else {
+    Remove-Item Env:AMAZON_P1_DATABASE_URL -ErrorAction SilentlyContinue
+}
+$env:DSH_HOME = Join-Path $PSScriptRoot $runtimeHome
 $env:DSH_TELEMETRY_MODE = 'DISABLED'
 $launcher = Join-Path $PSScriptRoot 'node_modules/.bin/dsh.cmd'
 if (-not (Test-Path -LiteralPath $launcher)) {
     throw 'Run npm ci in this project first.'
 }
-if (-not (Test-Path -LiteralPath (Join-Path $env:DSH_HOME 'profiles/amazon-p0/package.json'))) {
-    & $launcher --profile amazon-p0 --from-default-profile web --dump-config | Out-Null
+if (-not (Test-Path -LiteralPath (Join-Path $env:DSH_HOME "profiles/$profile/package.json"))) {
+    & $launcher --profile $profile --from-default-profile web --dump-config | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Profile initialization failed.' }
 }
-& $launcher --profile amazon-p0 --patch (Join-Path $PSScriptRoot 'probe.patch.yml') --no-open --port 3081
+& $launcher --profile $profile --patch (Join-Path $PSScriptRoot 'probe.patch.yml') --no-open --port $port
 exit $LASTEXITCODE
