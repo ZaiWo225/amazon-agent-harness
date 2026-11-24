@@ -6,7 +6,9 @@ import { commerceResponse, registerCommerceUI, DATA_PATH } from '../src/commerce
 
 test('native module pairs a sidebar entry with a main panel and preserves return-to-chat action', () => {
   let plugin;
-  const React = { createElement: (type, props, ...children) => ({ type, props, children }) };
+  const states = [0, { enabled: false }, false];
+  const React = { createElement: (type, props, ...children) => ({ type, props, children }),
+    useState: () => [states.shift(), () => {}], useEffect: () => {} };
   vm.runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {
     window: { __ModuleLoader__: { load: ({ factory }) => { plugin = factory(name => {
       assert.equal(name, 'react'); return React;

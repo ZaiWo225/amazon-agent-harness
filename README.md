@@ -8,6 +8,8 @@ Listing 新增完整 HTML 的本地保存、预览与下载，按参考版式生
 
 PostgreSQL 试运行通过同一个原生聊天入口连接隔离数据库。使用指定试验数据库的 `AMAZON_P1_DATABASE_URL` 后运行 `./start-p0.ps1 -PostgresPilot`。进度与复验方式见 [PostgreSQL 合成闭环](docs/POSTGRES-PILOT-2026-11-24.md)。
 
+数据管理可查看迁移演练库中的实际产品、SKU 与项目来源。将只读连接串放入 `AMAZON_LEGACY_DATABASE_URL`，将对账通过的暂存 schema 名放入 `AMAZON_LEGACY_SCHEMA`，再启动。浏览器会默认打开只读产品目录，并提供示例 Listing 入口。见 [迁移与恢复演练](docs/LEGACY-DATA-REHEARSAL-2026-11-24.md)。
+
 ## 安装与启动
 
 Node >=24.9.0；本机验证 Node 24.14.0。上游及依赖版本见 upstream.json 和 package-lock.json。

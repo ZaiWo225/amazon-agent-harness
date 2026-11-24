@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { createListingStore, listingHandler } from './listing-store.mjs';
+import { registerMigratedCatalog } from './migrated-catalog.mjs';
 
 export const DATA_PATH = '/commerce/data';
 // Public static demo only: never interpolate database, session or credential data here.
@@ -18,6 +19,7 @@ export async function commerceResponse() {
 }
 
 export function registerCommerceUI(ctx) {
+  registerMigratedCatalog(ctx);
   ctx.effect(() => ctx.webServer.register({
     path: DATA_PATH, kind: 'exact', resource: commerceResponse,
   }));

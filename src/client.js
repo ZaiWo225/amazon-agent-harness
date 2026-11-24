@@ -15,13 +15,94 @@ window.__ModuleLoader__.load({
       return h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, 'aria-hidden': true },
         h('path', { d: 'M4 5h16v14H4z M4 10h16 M10 10v9' }));
     }
+    const catalogPath = '/api/commerce/migrated-products';
+    const actionStyle = { color: '#326957', padding: '6px 10px', border: '1px solid #e0e6dc', borderRadius: 6, background: '#f8faf6', fontSize: 12 };
+    const cellStyle = { padding: '10px 12px', borderBottom: '1px solid #e6e9e6', textAlign: 'left', overflowWrap: 'anywhere' };
+    function catalogTable(columns, rows, key) {
+      const headers = columns.map(([label]) => h('th', { key: label, scope: 'col', style: cellStyle }, label));
+      const body = rows.map(row => {
+        const cells = columns.map(([label, render]) => h('td', { key: label, style: cellStyle }, render(row)));
+        return h('tr', { key: row[key] }, cells);
+      });
+      return h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 13 } },
+        h('thead', null, h('tr', null, headers)), h('tbody', null, body));
+    }
+    function MigratedCatalog({ listing, offset, setOffset }) {
+      const [selected, setSelected] = React.useState(null);
+      const [detail, setDetail] = React.useState(null);
+      const [failure, setFailure] = React.useState('');
+      React.useEffect(() => {
+        if (!selected) return;
+        const controller = new AbortController();
+        const query = new URLSearchParams({ product: selected.id, workspace: selected.workspace_id });
+        fetch(catalogPath + '?' + query, { signal: controller.signal })
+          .then(async response => {
+            if (!response.ok) throw new Error('读不到此产品，请返回列表重试。');
+            const value = await response.json();
+            if (!controller.signal.aborted) setDetail(value);
+          })
+          .catch(error => { if (!controller.signal.aborted) setFailure(error.message); });
+        return () => controller.abort();
+      }, [selected]);
+      const button = (text, action, key) => h('button', { key, type: 'button', style: actionStyle, onClick: action }, text);
+      const text = key => row => row[key] ?? '—';
+      let content;
+      if (selected) {
+        content = h(React.Fragment, null,
+          button('返回产品列表', () => { setSelected(null); setDetail(null); setFailure(''); }),
+          h('h1', null, selected.name),
+          failure ? h('p', { role: 'alert' }, failure) : detail ? h(React.Fragment, null,
+            h('p', null, [detail.product.workspace_name, detail.product.brand, detail.product.market].filter(Boolean).join(' · ')),
+            detail.product.description && h('p', { style: { whiteSpace: 'pre-wrap' } }, detail.product.description),
+            h('h2', null, 'SKU'),
+            catalogTable([['编码', text('code')], ['名称', text('name')],
+              ['每包装数量', text('pack_quantity')], ['规格原文', text('attributes')]], detail.skus, 'id'),
+            h('h2', null, '项目来源'),
+            catalogTable([['文件名', text('filename')], ['类型', text('mime_type')], ['字节数', text('size')]], detail.sources, 'id'),
+            detail.truncated && h('p', null, 'SKU 和来源各最多显示 100 条。'))
+            : h('p', { role: 'status' }, '正在读取产品…'));
+      } else {
+        content = h(React.Fragment, null, h('h1', null, '迁移产品库'),
+          listing.products.length ? catalogTable([
+            ['产品', row => button(row.name, () => setSelected(row))],
+            ['项目', text('workspace_name')], ['品牌', text('brand')], ['站点', text('market')],
+          ], listing.products, 'id') : h('p', null, '此页没有产品。'),
+          h('div', { style: { display: 'flex', gap: 8, marginTop: 12 } },
+            offset > 0 && button('上一页', () => setOffset(offset - 50)),
+            listing.nextOffset !== null && button('下一页', () => setOffset(listing.nextOffset))));
+      }
+      return h('div', { style: { padding: '12px 24px 28px', overflow: 'auto', minHeight: 0 } }, content);
+    }
     function DataPanel({ onBack }) {
+      const [offset, setOffset] = React.useState(0);
+      const [catalog, setCatalog] = React.useState(null);
+      const [showDemo, setShowDemo] = React.useState(false);
+      React.useEffect(() => {
+        const controller = new AbortController();
+        setCatalog(null);
+        fetch(catalogPath + '?offset=' + offset, { signal: controller.signal })
+          .then(async response => {
+            if (response.status === 404) return { enabled: false };
+            if (!response.ok) return { error: '无法加载迁移产品库。' };
+            return { enabled: true, listing: await response.json() };
+          })
+          .then(value => { if (!controller.signal.aborted) setCatalog(value); })
+          .catch(() => { if (!controller.signal.aborted) setCatalog({ error: '无法连接数据服务。' }); });
+        return () => controller.abort();
+      }, [offset]);
+      const demo = catalog?.enabled === false || showDemo;
       return h('section', { style: { height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column', background: '#fff', color: '#232925' } },
         h('header', { style: { minHeight: 58, padding: '12px 24px', borderBottom: '1px solid #e6e9e6', display: 'flex', alignItems: 'center', gap: 12 } },
           h(DataIcon), h('strong', { style: { fontSize: 14 } }, '数据管理'),
-          h('span', { style: { marginLeft: 'auto', fontSize: 11, color: '#899287' } }, '示例模式 · 尚未连接产品库'),
-          h('button', { type: 'button', onClick: onBack, style: { color: '#326957', padding: '6px 10px', border: '1px solid #e0e6dc', borderRadius: 6, background: '#f8faf6', fontSize: 12 } }, '返回对话')),
-        h('iframe', { title: '电商数据管理', src: '/commerce/data', sandbox: 'allow-scripts allow-forms allow-downloads', style: { border: 0, width: '100%', flex: '1 1 0', minHeight: 0 } }));
+          h('span', { style: { marginLeft: 'auto', fontSize: 11, color: '#626f65' } },
+            demo ? '示例模式' : catalog?.enabled ? '迁移演练库 · 只读' : ''),
+          catalog?.enabled && h('button', { type: 'button', onClick: () => setShowDemo(!showDemo), style: actionStyle },
+            showDemo ? '查看迁移产品' : '查看示例文案'),
+          h('button', { type: 'button', onClick: onBack, style: actionStyle }, '返回对话')),
+        demo ? h('iframe', { title: '电商数据管理', src: '/commerce/data', sandbox: 'allow-scripts allow-forms allow-downloads', style: { border: 0, width: '100%', flex: '1 1 0', minHeight: 0 } })
+          : catalog?.enabled ? h(MigratedCatalog, { listing: catalog.listing, offset, setOffset })
+            : h('p', { role: catalog?.error ? 'alert' : 'status', style: { padding: '16px 24px' } },
+              catalog?.error ?? '正在检查数据连接…'));
     }
     return {
       inject: ['slots', 'layout'],
