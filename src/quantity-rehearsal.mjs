@@ -1,19 +1,19 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { transaction } from './postgres-products.mjs';
+import { createQuantityArchive, findQuantityArchive, QuantityError, writeQuantityArchive } from './quantity-archive.mjs';
 
 export const quantitySchema = 'amazon_quantity';
+export { QuantityError };
 const migration = new URL('../sql/002-quantity-rehearsal.sql', import.meta.url);
 const chatMigration = new URL('../sql/003-quantity-chat.sql', import.meta.url);
+const archiveMigration = new URL('../sql/004-quantity-archive.sql', import.meta.url);
 const tables = ['workspaces', 'products', 'skus', 'agent_facts', 'management_trash', 'assets',
   'artifacts', 'tasks', 'artifact_versions', 'archive_edit_receipts'];
 const identifier = '[a-zA-Z0-9_-]{1,80}';
 const scopePattern = new RegExp(`^${identifier} +${identifier} +${identifier}$`);
 const commandPattern = new RegExp(
   `^(${identifier}) +(${identifier}) +(${identifier}) +(0|[1-9][0-9]{0,18}) +([1-9][0-9]{0,3})$`);
-const archiveFormat = 'product-intake/v1';
-
-export class QuantityError extends Error {}
 
 export function parseQuantityCommand(raw) {
   const match = commandPattern.exec(raw.trim());
@@ -26,7 +26,8 @@ export function parseQuantityCommand(raw) {
 
 export async function initializeQuantityRehearsal(pool, sourceSchema) {
   if (!/^amazon_stage_[a-f0-9]{24}$/.test(sourceSchema ?? '')) throw new Error('Invalid migration stage');
-  const [ddl, chatDdl] = await Promise.all([readFile(migration, 'utf8'), readFile(chatMigration, 'utf8')]);
+  const [ddl, chatDdl, archiveDdl] = await Promise.all(
+    [migration, chatMigration, archiveMigration].map(file => readFile(file, 'utf8')));
   return transaction(pool, async db => {
     const { rows: [database] } = await db.query('SELECT current_database() AS name');
     if (!/^amazon_quantity_(rehearsal|test)(_[a-z0-9]+)?$/.test(database.name)) {
@@ -40,6 +41,7 @@ export async function initializeQuantityRehearsal(pool, sourceSchema) {
       const { rows: [origin] } = await db.query('SELECT sha256 FROM amazon_quantity.import_source');
       if (origin?.sha256 !== source.sha256) throw new Error('Existing rehearsal uses another snapshot.');
       await db.query(chatDdl);
+      await db.query(archiveDdl);
       return;
     }
     await db.query('CREATE SCHEMA amazon_quantity');
@@ -54,6 +56,7 @@ export async function initializeQuantityRehearsal(pool, sourceSchema) {
     }
     await db.query(ddl);
     await db.query(chatDdl);
+    await db.query(archiveDdl);
     await db.query('CREATE TABLE amazon_quantity.import_source (sha256 text PRIMARY KEY)');
     await db.query('INSERT INTO amazon_quantity.import_source VALUES ($1)', [source.sha256]);
   });
@@ -124,57 +127,6 @@ async function bindSession(db, sessionId, { workspaceId, productId }) {
   }
 }
 
-async function findArchive(db, { workspaceId, productId, skuId }) {
-  const { rows } = await db.query(`
-    WITH candidates AS (
-      SELECT v.id, v.artifact_id, v.version, CASE WHEN v.content IS JSON OBJECT THEN v.content::jsonb END AS doc
-      FROM amazon_quantity.artifact_versions v JOIN amazon_quantity.artifacts a ON a.id = v.artifact_id
-      WHERE a.workspace_id = $1 AND NOT EXISTS (SELECT 1 FROM amazon_quantity.management_trash t
-        WHERE t.kind = 'artifact' AND t.entity_id = a.id)
-    ), heads AS (
-      SELECT DISTINCT ON (artifact_id) id, artifact_id, version, doc FROM candidates
-      WHERE doc->>'schema' = $4 ORDER BY artifact_id, version DESC
-    )
-    SELECT id, artifact_id, version,
-      (SELECT COUNT(*) FROM jsonb_array_elements(
-        CASE WHEN jsonb_typeof(doc->'skus') = 'array' THEN doc->'skus' ELSE '[]'::jsonb END
-      ) sku WHERE sku->>'id' = $3)::int AS matches
-    FROM heads WHERE doc->>'product_id' = $2`, [workspaceId, productId, skuId, archiveFormat]);
-  if (rows.length !== 1 || rows[0].matches !== 1) {
-    throw new QuantityError('此 SKU 需要一份可唯一定位的已迁入结构化档案。');
-  }
-  return rows[0];
-}
-
-async function writeArchive(db, archive, { skuId, quantity }, operationId, taskId, timestamp) {
-  const { rows: [next] } = await db.query(`
-    WITH source AS (
-      SELECT content::jsonb AS doc FROM amazon_quantity.artifact_versions WHERE id = $1
-    ), rewritten AS (
-      SELECT jsonb_set(
-        jsonb_set(doc, ARRAY['skus', (sku.ordinality - 1)::text, 'pack_quantity'], to_jsonb($3::int)),
-        '{manual_history}',
-        COALESCE(doc->'manual_history', '[]'::jsonb) || jsonb_build_array(jsonb_build_object(
-          'operation_id', $4::text, 'source', 'user_request', 'at', $5::text, 'modules', jsonb_build_array('sku')))
-      ) AS doc
-      FROM source, jsonb_array_elements(doc->'skus') WITH ORDINALITY sku(value, ordinality)
-      WHERE sku.value->>'id' = $2
-        AND jsonb_typeof(COALESCE(doc->'manual_history', '[]'::jsonb)) = 'array'
-    )
-    INSERT INTO amazon_quantity.artifact_versions (id, artifact_id, task_id, version, content, created_at)
-    SELECT $6, $7, $8, (SELECT MAX(version) + 1 FROM amazon_quantity.artifact_versions WHERE artifact_id = $7),
-      doc::text, $5 FROM rewritten WHERE octet_length(doc::text) <= 4000000
-    RETURNING id, version`, [archive.id, skuId, quantity, operationId, timestamp, randomUUID(), archive.artifact_id, taskId]);
-  if (!next) throw new QuantityError('结构化档案无效或过大，数量未保存。');
-  await db.query(`
-    DELETE FROM amazon_quantity.artifact_versions WHERE id IN (
-      SELECT id FROM amazon_quantity.artifact_versions
-      WHERE artifact_id = $1 AND CASE WHEN content IS JSON OBJECT THEN content::jsonb->>'schema' END = $2
-      ORDER BY version DESC OFFSET 2
-    )`, [archive.artifact_id, archiveFormat]);
-  return next;
-}
-
 export function createQuantityService(pool) {
   return async function saveQuantity(sessionId, rawInput, signal) {
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 240) throw new QuantityError('对话标识无效。');
@@ -195,14 +147,10 @@ export function createQuantityService(pool) {
       const { rows: [current] } = await db.query(`
         SELECT pack_quantity, revision FROM amazon_quantity.agent_facts WHERE sku_id = $1 FOR UPDATE`, [skuId]);
       if ((current?.revision ?? '0') !== revision) throw new QuantityError('数量修订已变化，请重新读取当前数量后再试。');
-      const archive = await findArchive(db, request);
-      const { rows: [embedded] } = await db.query(`
-        SELECT sku->>'pack_quantity' AS quantity
-        FROM amazon_quantity.artifact_versions, jsonb_array_elements(content::jsonb->'skus') sku
-        WHERE id = $1 AND sku->>'id' = $2`, [archive.id, skuId]);
+      const archive = await findQuantityArchive(db, request);
       const before = current ? Number(current.pack_quantity) : null;
       const changed = before !== quantity;
-      const archiveChanges = changed || embedded.quantity !== String(quantity);
+      const archiveChanges = changed || !archive || archive.quantity !== String(quantity);
       const timestamp = new Date().toISOString();
       let newRevision = revision;
       if (changed) {
@@ -217,12 +165,15 @@ export function createQuantityService(pool) {
       await db.query(`
         INSERT INTO amazon_quantity.tasks (id, workspace_id, kind, request, status, created_at, started_at, finished_at, summary, origin)
         VALUES ($1,$2,'manual',$3,'completed',$4,$4,$4,'','agent')`, [taskId, workspaceId, JSON.stringify(request), timestamp]);
-      const version = archiveChanges ? await writeArchive(db, archive, request, operationId, taskId, timestamp) : archive;
+      let version = archive;
+      if (!archive) version = await createQuantityArchive(db, request, operationId, taskId, timestamp);
+      else if (archiveChanges) version = await writeQuantityArchive(db, archive, request, operationId, taskId, timestamp);
       const result = { operationId, workspaceId, productId, skuId, skuCode: target.code,
-        before, quantity, revision: newRevision, version: version.version, changed, archiveChanged: archiveChanges };
+        before, quantity, revision: newRevision, version: version.version, changed, archiveChanged: archiveChanges,
+        archiveCreated: !archive };
       await db.query('UPDATE amazon_quantity.tasks SET summary = $2 WHERE id = $1', [taskId, JSON.stringify(result)]);
       await db.query('INSERT INTO amazon_quantity.archive_edit_receipts (task_id, artifact_id, version_id, version) VALUES ($1,$2,$3,$4)',
-        [taskId, archive.artifact_id, version.id, version.version]);
+        [taskId, version.artifact_id, version.id, version.version]);
       await db.query('INSERT INTO amazon_quantity.quantity_receipts VALUES ($1,$2,$3,$4)', [operationId, sessionId, taskId, result]);
       signal?.throwIfAborted();
       return result;
@@ -233,7 +184,8 @@ export function createQuantityService(pool) {
 export function formatQuantityReceipt(result, includeSku = true) {
   const label = result.replay ? '已找回原保存收据' : result.changed || result.archiveChanged ? '已保存' : '数量和档案均一致';
   const sku = includeSku ? ` · ${result.skuCode}` : '';
-  return `${label}${sku} · 每包装数量 ${result.before ?? '未填写'} → ${result.quantity} · 修订 ${result.revision} · 档案 v${result.version}`;
+  const archive = result.archiveCreated ? '已建立基础档案' : '档案';
+  return `${label}${sku} · 每包装数量 ${result.before ?? '未填写'} → ${result.quantity} · 修订 ${result.revision} · ${archive} v${result.version}`;
 }
 
 export function registerQuantityCommand(ctx, pool) {

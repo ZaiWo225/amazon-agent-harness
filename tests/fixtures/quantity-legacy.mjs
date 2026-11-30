@@ -18,9 +18,14 @@ export async function createQuantityFixture(root, legacyApp) {
     }
     sqlite.exec(`
       INSERT INTO workspaces VALUES ('w','Workshop','active','2026-11-30'), ('w2','Other','active','2026-11-30');
-      INSERT INTO products (id,workspace_id,name) VALUES ('p','w','Product'), ('p2','w2','Other product');
+      INSERT INTO products (id,workspace_id,name) VALUES ('p','w','Product'), ('p2','w2','Other product'), ('p3','w','Unarchived product');
       INSERT INTO skus (id,product_id,code,name) VALUES ('s','p','TARGET','Target'), ('other','p','OTHER','Other'), ('s2','p2','TARGET','Cross');
-      INSERT INTO agent_facts VALUES ('s',2,1,'legacy'), ('other',9,4,'legacy'), ('s2',5,1,'legacy');
+      INSERT INTO skus (id,product_id,code,name,attributes) VALUES
+        ('new','p3','NEW','Target without an archive','{"size":"L","color":"white","accessories":["clip"]}'),
+        ('unknown','p3','UNKNOWN','Unknown quantity','original specs'),
+        ('hidden','p3','HIDDEN','Trashed SKU','');
+      INSERT INTO agent_facts VALUES ('s',2,1,'legacy'), ('other',9,4,'legacy'), ('s2',5,1,'legacy'), ('new',2,1,'legacy');
+      INSERT INTO management_trash VALUES ('trash-sku','w','sku','hidden','Trashed SKU','2026-11-30');
       INSERT INTO artifacts VALUES ('a','w','Archive','2026-11-30'), ('a2','w2','Archive 2','2026-11-30');
       INSERT INTO tasks (id,workspace_id,kind,request,status,created_at,started_at)
       VALUES ('t1','w','manual','','completed','2026-11-30','2026-11-30'),

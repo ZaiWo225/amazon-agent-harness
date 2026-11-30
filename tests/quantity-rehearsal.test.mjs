@@ -10,6 +10,7 @@ import { openPostgres } from '../src/postgres-products.mjs';
 import { createQuantityService, initializeQuantityRehearsal, parseQuantityCommand, quantitySchema,
   registerQuantityCommand } from '../src/quantity-rehearsal.mjs';
 import { quantityChatTools, quantityScopeResponse, registerQuantityChat, requestedQuantity } from '../src/quantity-chat.mjs';
+import { initialQuantityArchiveId } from '../src/quantity-archive.mjs';
 import { createQuantityFixture } from './fixtures/quantity-legacy.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
@@ -82,6 +83,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       assert.deepEqual(archive.skus, [{ id: 's', pack_quantity: 3, size: 'legacy' }, { id: 'other', pack_quantity: 9 }]);
       assert.deepEqual(archive.source_manifest, [{ evidence: 'preserved' }]);
       assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM amazon_quantity.archive_edit_receipts')).rows[0].n, 3);
+      await pool.query('ALTER TABLE amazon_quantity.artifacts ALTER COLUMN legacy_row_order DROP IDENTITY');
       await pool.end();
       pool = openPostgres(url.href);
       await initializeQuantityRehearsal(pool, stagingSchema);
@@ -89,6 +91,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM amazon_quantity.quantity_receipts')).rows[0].n, 2);
       assert.equal((await importLegacy(pool, bundle)).replay, true);
       await checkChat(pool);
+      await checkInitialArchive(pool);
     } finally {
       if (pool) await pool.end();
       try {
@@ -99,6 +102,68 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       }
     }
   });
+
+async function checkInitialArchive(pool) {
+  const save = createQuantityService(pool);
+  const artifactId = initialQuantityArchiveId('p3');
+  const request = 'w p3 new 1 7';
+  const day = '2026-11-30';
+  const snapshot = async () => (await pool.query(`
+    SELECT (SELECT count(*)::int FROM amazon_quantity.artifacts WHERE id = $1) AS archives,
+      (SELECT count(*)::int FROM amazon_quantity.artifact_versions WHERE artifact_id = $1) AS versions,
+      (SELECT count(*)::int FROM amazon_quantity.quantity_receipts WHERE result->>'productId' = 'p3') AS receipts,
+      (SELECT count(*)::int FROM amazon_quantity.tasks WHERE request LIKE '%"productId":"p3"%') AS tasks,
+      (SELECT count(*)::int FROM amazon_quantity.archive_edit_receipts WHERE artifact_id = $1) AS archive_receipts,
+      (SELECT pack_quantity::int FROM amazon_quantity.agent_facts WHERE sku_id = 'new') AS quantity,
+      (SELECT revision::int FROM amazon_quantity.agent_facts WHERE sku_id = 'new') AS revision`, [artifactId])).rows[0];
+  const baseline = { archives: 0, versions: 0, receipts: 0, tasks: 0, archive_receipts: 0, quantity: 2, revision: 1 };
+  assert.deepEqual(await snapshot(), baseline);
+  await assert.rejects(save('initial', 'w p3 new 0 7'), /修订已变化/);
+  await assert.rejects(save('initial', 'w p3 hidden 0 7'), /回收站/);
+  let abortChecks = 0;
+  await assert.rejects(save('initial', request, {
+    throwIfAborted() { if (++abortChecks === 2) throw new Error('cancelled after creating archive and receipts'); },
+  }), /cancelled after creating archive/);
+  assert.deepEqual(await snapshot(), baseline);
+  await pool.query(`
+    INSERT INTO amazon_quantity.management_trash
+      (id, workspace_id, kind, entity_id, title, deleted_at, legacy_row_order)
+    VALUES ('missing-archive-trash','w','artifact',$1,'Trashed archive',$2,2)`, [artifactId, day]);
+  await assert.rejects(save('initial', request), /档案在回收站/);
+  await pool.query("DELETE FROM amazon_quantity.management_trash WHERE id = 'missing-archive-trash'");
+  await pool.query(`
+    INSERT INTO amazon_quantity.artifacts (id, workspace_id, title, created_at) VALUES ($1,'w','Unusable archive',$2)`, [artifactId, day]);
+  await assert.rejects(save('initial', request), /异常或冲突/);
+  assert.deepEqual(await snapshot(), { ...baseline, archives: 1 });
+  await pool.query('DELETE FROM amazon_quantity.artifacts WHERE id = $1', [artifactId]);
+
+  const [a, b] = await Promise.all([save('initial', request), save('initial', request)]);
+  assert.equal(a.operationId, b.operationId);
+  assert.equal([a, b].filter(result => result.replay).length, 1);
+  assert.ok(a.archiveCreated && b.archiveCreated);
+  assert.deepEqual(await snapshot(), {
+    archives: 1, versions: 1, receipts: 1, tasks: 1, archive_receipts: 1, quantity: 7, revision: 2,
+  });
+  const { rows: [initial] } = await pool.query(`
+    SELECT a.legacy_row_order, v.version, v.content, r.task_id
+    FROM amazon_quantity.artifacts a JOIN amazon_quantity.artifact_versions v ON v.artifact_id = a.id
+    JOIN amazon_quantity.archive_edit_receipts r ON r.version_id = v.id WHERE a.id = $1`, [artifactId]);
+  assert.ok(Number(initial.legacy_row_order) > 2);
+  assert.equal(initial.version, '1');
+  assert.equal(initial.task_id, 'quantity-' + a.operationId);
+  const archive = JSON.parse(initial.content);
+  assert.deepEqual(archive.product, { name: 'Unarchived product', brand: '', market: '', description: '' });
+  assert.equal(archive.schema, 'product-intake/v1');
+  assert.equal(archive.product_id, 'p3');
+  assert.deepEqual(archive.skus.map(s => [s.id, s.pack_quantity]), [['new', 7], ['unknown', null]]);
+  assert.equal(archive.skus[0].size, 'L');
+  assert.deepEqual(archive.skus[0].accessories, ['clip']);
+  assert.equal(archive.skus[1].attributes, 'original specs');
+  assert.deepEqual(archive.source_manifest, []);
+  assert.equal(archive.manual_history[0].operation_id, a.operationId);
+  const catalog = await createMigratedCatalog(pool, quantitySchema).detail('w', 'p3');
+  assert.deepEqual(catalog.skus.map(s => [s.id, s.pack_quantity]), [['new', '7'], ['unknown', null]]);
+}
 
 async function checkChat(pool) {
   const commands = new Map();
