@@ -150,7 +150,7 @@ export function createQuantityService(pool) {
       const archive = await findQuantityArchive(db, request);
       const before = current ? Number(current.pack_quantity) : null;
       const changed = before !== quantity;
-      const archiveChanges = changed || !archive || archive.quantity !== String(quantity);
+      const archiveChanges = changed || !archive || archive.missingSku || archive.quantity !== String(quantity);
       const timestamp = new Date().toISOString();
       let newRevision = revision;
       if (changed) {
@@ -170,7 +170,7 @@ export function createQuantityService(pool) {
       else if (archiveChanges) version = await writeQuantityArchive(db, archive, request, operationId, taskId, timestamp);
       const result = { operationId, workspaceId, productId, skuId, skuCode: target.code,
         before, quantity, revision: newRevision, version: version.version, changed, archiveChanged: archiveChanges,
-        archiveCreated: !archive };
+        archiveCreated: !archive, skuAddedToArchive: archive?.missingSku ?? false };
       await db.query('UPDATE amazon_quantity.tasks SET summary = $2 WHERE id = $1', [taskId, JSON.stringify(result)]);
       await db.query('INSERT INTO amazon_quantity.archive_edit_receipts (task_id, artifact_id, version_id, version) VALUES ($1,$2,$3,$4)',
         [taskId, version.artifact_id, version.id, version.version]);
@@ -185,7 +185,8 @@ export function formatQuantityReceipt(result, includeSku = true) {
   const label = result.replay ? '已找回原保存收据' : result.changed || result.archiveChanged ? '已保存' : '数量和档案均一致';
   const sku = includeSku ? ` · ${result.skuCode}` : '';
   const archive = result.archiveCreated ? '已建立基础档案' : '档案';
-  return `${label}${sku} · 每包装数量 ${result.before ?? '未填写'} → ${result.quantity} · 修订 ${result.revision} · ${archive} v${result.version}`;
+  const added = result.skuAddedToArchive ? ' · 已补入目标 SKU' : '';
+  return `${label}${sku} · 每包装数量 ${result.before ?? '未填写'} → ${result.quantity} · 修订 ${result.revision} · ${archive} v${result.version}${added}`;
 }
 
 export function registerQuantityCommand(ctx, pool) {

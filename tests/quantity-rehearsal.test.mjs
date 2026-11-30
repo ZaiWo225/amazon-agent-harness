@@ -92,6 +92,8 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       assert.equal((await importLegacy(pool, bundle)).replay, true);
       await checkChat(pool);
       await checkInitialArchive(pool);
+      await checkPartialArchive(pool);
+      assert.equal((await importLegacy(pool, bundle)).replay, true);
     } finally {
       if (pool) await pool.end();
       try {
@@ -163,6 +165,69 @@ async function checkInitialArchive(pool) {
   assert.equal(archive.manual_history[0].operation_id, a.operationId);
   const catalog = await createMigratedCatalog(pool, quantitySchema).detail('w', 'p3');
   assert.deepEqual(catalog.skus.map(s => [s.id, s.pack_quantity]), [['new', '7'], ['unknown', null]]);
+}
+
+async function checkPartialArchive(pool) {
+  const save = createQuantityService(pool);
+  const request = 'w p4 omitted 7 6';
+  const versions = async () => (await pool.query(
+    "SELECT id, version, content FROM amazon_quantity.artifact_versions WHERE artifact_id = 'ap' ORDER BY version")).rows;
+  const live = async () => (await createMigratedCatalog(pool, quantitySchema).detail('w', 'p4')).skus
+    .map(row => [row.id, row.pack_quantity, row.revision]);
+  const writes = async () => (await pool.query(`
+    SELECT (SELECT count(*)::int FROM amazon_quantity.quantity_receipts WHERE result->>'productId' = 'p4') AS receipts,
+      (SELECT count(*)::int FROM amazon_quantity.tasks WHERE request LIKE '%"productId":"p4"%') AS tasks,
+      (SELECT count(*)::int FROM amazon_quantity.archive_edit_receipts WHERE artifact_id = 'ap') AS archive_receipts`)).rows[0];
+  const before = await live();
+  const [old] = await versions();
+  const oldDoc = JSON.parse(old.content);
+  assert.deepEqual(oldDoc.skus.map(sku => sku.id), ['kept']);
+  await assert.rejects(save('partial', 'w p4 omitted 6 6'), /修订已变化/);
+  let abortChecks = 0;
+  await assert.rejects(save('partial', request, {
+    throwIfAborted() { if (++abortChecks === 2) throw new Error('cancelled after appending target SKU'); },
+  }), /cancelled after appending target SKU/);
+  assert.deepEqual(await live(), before);
+  assert.deepEqual(await versions(), [old]);
+  assert.deepEqual(await writes(), { receipts: 0, tasks: 0, archive_receipts: 0 });
+
+  try {
+    for (const entries of [
+      [{ id: 'another-id', code: 'ADD' }],
+      [{ id: 'omitted', code: 'ADD' }, { id: 'omitted', code: 'DUPLICATE' }],
+    ]) {
+      await pool.query('UPDATE amazon_quantity.artifact_versions SET content = $2 WHERE id = $1',
+        [old.id, JSON.stringify({ ...oldDoc, skus: [...oldDoc.skus, ...entries] })]);
+      await assert.rejects(save('partial', request), /SKU 标识有冲突/);
+    }
+  } finally {
+    await pool.query('UPDATE amazon_quantity.artifact_versions SET content = $2 WHERE id = $1', [old.id, old.content]);
+  }
+  assert.deepEqual(await live(), before);
+  assert.deepEqual(await writes(), { receipts: 0, tasks: 0, archive_receipts: 0 });
+
+  const [a, b] = await Promise.all([save('partial', request), save('partial', request)]);
+  assert.equal(a.operationId, b.operationId);
+  assert.equal([a, b].filter(result => result.replay).length, 1);
+  assert.ok(a.skuAddedToArchive && b.skuAddedToArchive);
+  assert.equal(a.archiveCreated, false);
+  assert.deepEqual(await writes(), { receipts: 1, tasks: 1, archive_receipts: 1 });
+  const [previous, newVersion] = await versions();
+  assert.deepEqual(previous, old);
+  assert.equal(newVersion.version, '2');
+  const newDoc = JSON.parse(newVersion.content);
+  const added = { id: 'omitted', product_id: 'p4', code: 'ADD', name: 'Target missing from archive',
+    attributes: '{"size":"M","color":"green","accessories":["clip"]}',
+    size: 'M', color: 'green', accessories: ['clip'], pack_quantity: 6 };
+  assert.deepEqual(newDoc, { ...oldDoc, skus: [...oldDoc.skus, added],
+    manual_history: [...oldDoc.manual_history, { operation_id: a.operationId, source: 'user_request',
+      at: newDoc.manual_history[1].at, modules: ['sku'] }] });
+  assert.deepEqual(await live(), [['kept', '12', '1'], ['omitted', '6', '8'], ['untouched', null, '0']]);
+  const followup = await save('partial', 'w p4 omitted 8 7');
+  assert.equal(followup.skuAddedToArchive, false);
+  const retained = await versions();
+  assert.deepEqual(retained.map(item => item.version), ['2', '3']);
+  assert.deepEqual(JSON.parse(retained[1].content).skus.map(sku => sku.id), ['kept', 'omitted']);
 }
 
 async function checkChat(pool) {
