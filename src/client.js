@@ -503,12 +503,74 @@ window.__ModuleLoader__.load({
           h('ul', null, report.gaps.map((gap, index) => h('li', { key: index }, gap)))));
     }
 
-    function AdvertisingEditor({ product, sku, country }) {
-      const path = '/api/commerce/ad-architecture?' + new URLSearchParams({
+    function ImagePlanReport({ report }) {
+      const [copied, setCopied] = React.useState('');
+      const facts = new Map(report.facts.map(fact => [fact.id, fact]));
+      const references = new Map(report.competitorRefs.map(reference => [reference.id, reference]));
+      async function copy(image) {
+        try {
+          await navigator.clipboard.writeText(image.prompt + '\n\nNegative prompt\n' + image.negativePrompt);
+          setCopied(image.id);
+        } catch {
+          setCopied('failed');
+        }
+      }
+      const label = (title, value) => h('p', null, h('strong', null, title + ' '), value);
+      const list = (items, render = item => item) => h('ul', null,
+        items.map((item, index) => h('li', { key: index }, render(item))));
+      function card(image, index, name) {
+        return h('details', { key: image.id, open: image.id === 'main-1', style: { padding: '8px 0', borderBottom: '1px solid #e0e6dc' } },
+          h('summary', null, name + ' ' + (index + 1) + ' · ' + image.title),
+          label('买家问题', image.question), label('场景', image.scene), label('镜头与构图', image.shot),
+          label('视觉顺序', image.visualOrder), label('前后图衔接', image.transition),
+          h('strong', null, '素材需求'), list(image.assets),
+          h('strong', null, '叠加文案'), image.overlay.length ? list(image.overlay) : h('p', null, '无叠加文案'),
+          image.factIds.length > 0 && h('details', null, h('summary', null, '本图引用的商品事实'), list(image.factIds, id => {
+            const fact = facts.get(id);
+            return [fact.label, String(fact.value), fact.source.version && '档案 v' + fact.source.version,
+              fact.source.revision && '数量修订 ' + fact.source.revision].filter(Boolean).join(' · ');
+          })),
+          image.referenceIds.length > 0 && h('details', null, h('summary', null, '本图参考的竞品证据'),
+            list(image.referenceIds, id => {
+              const reference = references.get(id);
+              return h(React.Fragment, null, h('a', { href: reference.url, target: '_blank', rel: 'noopener noreferrer' },
+                reference.asin), ' · ' + reference.quote);
+            })),
+          h('h4', null, '生图提示词'), h('p', { lang: 'en', style: { overflowWrap: 'anywhere' } }, image.prompt),
+          h('h4', null, '负面提示词'), h('p', { lang: 'en', style: { overflowWrap: 'anywhere' } }, image.negativePrompt),
+          h('button', { type: 'button', style: actionStyle, onClick: () => copy(image),
+            'aria-label': '复制' + name + ' ' + (index + 1) + '提示词' }, '复制本图提示词'),
+          copied === image.id && h('span', { role: 'status' }, ' 已复制'));
+      }
+      return h('div', null,
+        h('h3', null, '逐图内容和提示词'),
+        h('p', null, report.summary),
+        h('p', null, '叠加文案语言 ' + report.overlayLanguage + ' · 词库修订 ' + report.keywordRevision +
+          (report.listingVersion ? ' · 已参考保存的 Listing' : '') + (report.competitorVersion ? ' · 已参考竞品报告' : '')),
+        h('h4', null, '主图'), card(report.main, 0, '主图'),
+        h('h4', null, '副图'), report.gallery.map((image, index) => card(image, index, '副图')),
+        h('h4', null, 'A+ 模块'), report.aplus.map((image, index) => card(image, index, 'A+')),
+        copied === 'failed' && h('p', { role: 'alert' }, '剪贴板不可用，可以选取提示词文本复制。'),
+        h('details', { open: true }, h('summary', null, '制作前待核实'), list(report.gaps)));
+    }
+
+    const reportTools = {
+      advertising: {
+        path: 'ad-architecture', label: '广告架构', optionsKey: 'negativeMatch', optionLabel: '词库否定词匹配',
+        initial: 'exact', choices: [['exact', '精准否定'], ['phrase', '词组否定']], View: AdvertisingReport,
+      },
+      images: {
+        path: 'image-plan', label: '图片规划', optionsKey: 'galleryCount', optionLabel: '副图数量',
+        initial: 4, choices: Array.from({ length: 8 }, (_, index) => [index + 1, String(index + 1)]), View: ImagePlanReport,
+      },
+    };
+    function SavedReportEditor({ product, sku, country, workflow }) {
+      const config = reportTools[workflow];
+      const path = '/api/commerce/' + config.path + '?' + new URLSearchParams({
         workspace: product.workspace_id, product: product.id, sku: sku.id, country,
       });
       const [report, setReport] = React.useState(null);
-      const [negativeMatch, setNegativeMatch] = React.useState('exact');
+      const [option, setOption] = React.useState(config.initial);
       const [busy, setBusy] = React.useState(true);
       const [ready, setReady] = React.useState(false);
       const [error, setError] = React.useState('');
@@ -522,7 +584,7 @@ window.__ModuleLoader__.load({
           if (controller.signal.aborted) return;
           setReport(result.report);
           setReady(true);
-          if (result.report?.negativeMatch) setNegativeMatch(result.report.negativeMatch);
+          if (result.report) setOption(result.report[config.optionsKey] ?? config.initial);
         }).catch(failure => {
           if (!controller.signal.aborted) setError(failure.message);
         }).finally(() => {
@@ -532,17 +594,18 @@ window.__ModuleLoader__.load({
       }, [path]);
       async function generate() {
         const expectedVersion = report?.version ?? null;
-        const key = JSON.stringify([expectedVersion, negativeMatch]);
+        const key = JSON.stringify([expectedVersion, option]);
         if (lastRequest.current?.key !== key) lastRequest.current = { key, id: crypto.randomUUID() };
         const signal = lifetime.current;
         setBusy(true);
         setError('');
         setMessage('');
         try {
-          const result = await commerceRequest(path, { expectedVersion, negativeMatch, operationId: lastRequest.current.id }, signal);
+          const result = await commerceRequest(path, { expectedVersion, [config.optionsKey]: option,
+            operationId: lastRequest.current.id }, signal);
           if (signal.aborted) return;
           setReport(result.report);
-          setMessage('广告架构已保存。');
+          setMessage(config.label + '已保存。');
         } catch (failure) {
           if (!signal.aborted) setError(failure.message);
         } finally {
@@ -551,14 +614,14 @@ window.__ModuleLoader__.load({
       }
       return h('div', { style: { maxWidth: 760, display: 'grid', gap: 12 } },
         h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-          h('label', null, '词库否定词匹配 ', h('select', { value: negativeMatch, disabled: busy,
-            onChange: event => setNegativeMatch(event.target.value) },
-          h('option', { value: 'exact' }, '精准否定'), h('option', { value: 'phrase' }, '词组否定'))),
-          h('button', { type: 'button', style: actionStyle, disabled: busy || !ready, onClick: generate }, '生成并保存广告架构')),
-        busy && h('p', { role: 'status' }, '正在处理广告架构…'),
+          h('label', null, config.optionLabel + ' ', h('select', { value: option, disabled: busy,
+            onChange: event => setOption(config.choices[event.target.selectedIndex][0]) },
+          config.choices.map(([value, label]) => h('option', { key: value, value }, label)))),
+          h('button', { type: 'button', style: actionStyle, disabled: busy || !ready, onClick: generate }, '生成并保存' + config.label)),
+        busy && h('p', { role: 'status' }, '正在处理' + config.label + '…'),
         error && h('p', { role: 'alert' }, error),
         message && h('p', { role: 'status' }, message),
-        report && h(AdvertisingReport, { report }));
+        report && h(config.View, { report }));
     }
 
     function ProductWorkflowPanel({ product, sku, workflow }) {
@@ -568,12 +631,13 @@ window.__ModuleLoader__.load({
       const [title, Editor] = {
         listing: ['Listing', ListingEditor],
         competitors: ['竞品分析', CompetitorEditor],
-        advertising: ['广告架构', AdvertisingEditor],
+        advertising: ['广告架构', SavedReportEditor],
+        images: ['图片规划', SavedReportEditor],
       }[workflow];
       return h('section', { ref: section }, h('h2', null, title + ' · ' + sku.code),
         h('label', null, title + ' 站点 ', h('select', { value: country, onChange: event => setCountry(event.target.value) },
           ['UK', 'DE', 'FR', 'IT', 'ES'].map(site => h('option', { key: site, value: site }, site)))),
-        h(Editor, { key: country, product, sku, country }));
+        h(Editor, { key: country, product, sku, country, workflow }));
     }
 
     function MigratedCatalog({ listing, offset, setOffset, onChat }) {
@@ -644,7 +708,8 @@ window.__ModuleLoader__.load({
                 ['运营', row => h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
                   button('打开 Listing', () => setWorkflow({ sku: row, name: 'listing' })),
                   button('打开竞品分析', () => setWorkflow({ sku: row, name: 'competitors' })),
-                  button('打开广告架构', () => setWorkflow({ sku: row, name: 'advertising' })))]] : [])],
+                  button('打开广告架构', () => setWorkflow({ sku: row, name: 'advertising' })),
+                  button('打开图片规划', () => setWorkflow({ sku: row, name: 'images' })))]] : [])],
             detail.skus, 'id'),
             chatError && h('p', { role: 'alert' }, chatError),
             editingSku && h(QuantityCommand, { key: editingSku.id, product: detail.product, sku: editingSku }),

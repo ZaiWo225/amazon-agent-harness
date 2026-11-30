@@ -19,6 +19,7 @@ import { harnessTextCompletion } from '../src/harness-completion.mjs';
 import { createProductListingStore } from '../src/product-listings.mjs';
 import { createCompetitorAnalysis, competitorAnalysisHandler } from '../src/competitor-analysis.mjs';
 import { createAdArchitecture } from '../src/ad-architecture.mjs';
+import { createImagePlanning } from '../src/image-planning.mjs';
 import { skuWorkflowHandler } from '../src/sku-workflow-reports.mjs';
 import { createQuantityFixture } from './fixtures/quantity-legacy.mjs';
 
@@ -69,6 +70,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await checkListingGeneration(pool);
       await checkCompetitorAnalysis(pool);
       await checkAdArchitecture(pool);
+      await checkImagePlanning(pool);
       await checkAttachmentDownload(pool, bundle, stagingSchema);
       const save = createQuantityService(pool);
       await assert.rejects(save('session', 'w2 p s 1 3'), /不属于/);
@@ -171,8 +173,13 @@ async function checkListingGeneration(pool) {
   const complete = harnessTextCompletion({
     agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model' }) },
     llm: {
-      async prepareCall(config, signal) {
+      async prepareCall({ provider, model, ...controls }, signal, configure) {
         assert.equal(signal.aborted, false);
+        const modelInfo = { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } };
+        const config = { provider, model, ...configure(controls, modelInfo) };
+        assert.equal(config.reasoningEffort, 'low');
+        assert.equal(configure({ ...controls, reasoningEffort: 'high' }, modelInfo).reasoningEffort, 'high');
+        assert.equal(configure(controls, {}).reasoningEffort, undefined);
         return { config, async *stream(request) {
           calls.push(request);
           yield { type: 'text-delta', text: JSON.stringify(result) };
@@ -341,6 +348,59 @@ async function checkAdArchitecture(pool) {
   assert.equal((await call(scope, { ...payload, operationId: randomUUID(), expectedVersion: report.version })).status, 502);
   assert.deepEqual((await (await call(scope)).json()).report, report);
   assert.equal((await (await call({ ...scope, country: 'DE' })).json()).report, null);
+}
+
+async function checkImagePlanning(pool) {
+  const scope = { workspace: 'w2', product: 'p2', sku: 's2', country: 'UK' };
+  const competitors = createCompetitorAnalysis(pool);
+  const listings = createProductListingStore(pool);
+  const image = {
+    title: '五件装内容', question: '包装内有几件？', scene: '台面俯拍', shot: '保留商品外形',
+    visualOrder: '先看商品再看数量', transition: '上一图识别商品，下一图核实尺寸',
+    assets: ['五件装实拍'], overlay: ['Pack of five'], prompt: 'Photograph the approved five-piece set on a clean tabletop.',
+    factIds: ['sku.pack_quantity'], referenceIds: ['c1'],
+  };
+  let modelResult = {
+    summary: '买家需核实数量和外观', gallery: [image, image], aplus: Array(7).fill(image), gaps: ['无尺寸数据'],
+  };
+  let calls = 0;
+  const service = createImagePlanning(pool, async (_system, text) => {
+    const input = JSON.parse(text);
+    calls++;
+    assert.equal(input.galleryCount, 2);
+    assert.equal(input.overlayLanguage, 'English (UK)');
+    assert.equal(input.listing.title, 'Example Brand First Title');
+    assert.ok(input.competitorRefs[0].quote.includes('Plastic pot'));
+    assert.ok(!text.includes('specification.txt'));
+    return { raw: JSON.stringify(modelResult), model: { provider: 'test', name: 'image-test' } };
+  }, { readCompetitors: competitors.read, readListing: listings.read });
+  const route = skuWorkflowHandler(service, '无法生成图片规划。');
+  const call = (target, body) => route(new Request('http://localhost/?' + new URLSearchParams(target),
+    body ? { method: 'POST', body: JSON.stringify(body) } : undefined));
+  const payload = { operationId: randomUUID(), expectedVersion: null, galleryCount: 2 };
+  const response = await call(scope, payload);
+  assert.equal(response.status, 200);
+  const { report } = await response.json();
+  assert.equal(report.gallery.length, 2);
+  assert.equal(report.aplus.length, 7);
+  assert.match(report.main.prompt, /exactly 5 sellable units/);
+  assert.deepEqual(report.main.overlay, []);
+  assert.equal(report.gallery[0].negativePrompt.includes('garbled text'), true);
+  assert.equal(report.competitorRefs[0].url, 'https://www.amazon.co.uk/dp/B0SYNTH001');
+  assert.deepEqual((await (await call(scope, payload)).json()).report, report);
+  assert.equal(calls, 1);
+  assert.equal((await call(scope, { ...payload, galleryCount: 9 })).status, 400);
+  assert.equal((await call(scope, { ...payload, galleryCount: 1 })).status, 409);
+  const next = { ...payload, operationId: randomUUID(), expectedVersion: report.version };
+  modelResult = { ...modelResult, gallery: [image] };
+  assert.equal((await call(scope, next)).status, 502);
+  modelResult = { ...modelResult, gallery: [image, { ...image, factIds: ['wrong-sku'] }] };
+  assert.equal((await call(scope, next)).status, 502);
+  modelResult = { ...modelResult, gallery: [image, { ...image, factIds: [] }] };
+  assert.equal((await call(scope, next)).status, 502);
+  assert.deepEqual((await (await call(scope)).json()).report, report);
+  assert.equal((await (await call({ ...scope, country: 'DE' })).json()).report, null);
+  assert.equal((await call({ ...scope, sku: 's' })).status, 404);
 }
 
 async function checkKeywords(pool) {

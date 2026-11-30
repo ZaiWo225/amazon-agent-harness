@@ -12,6 +12,7 @@ import { createListingGenerator, listingGenerationHandler } from './listing-gene
 import { harnessTextCompletion } from './harness-completion.mjs';
 import { competitorAnalysisHandler, createCompetitorAnalysis } from './competitor-analysis.mjs';
 import { createAdArchitecture } from './ad-architecture.mjs';
+import { createImagePlanning } from './image-planning.mjs';
 import { skuWorkflowHandler } from './sku-workflow-reports.mjs';
 import { createProductListingStore, productListingsHandler } from './product-listings.mjs';
 
@@ -39,6 +40,14 @@ export async function apply(ctx) {
       fetch: skuWorkflowHandler(createAdArchitecture(pool, harnessTextCompletion(ctx, { maxTokens: 10_000 }), {
         readCompetitors: competitors.read, readListing: listings.read,
       }), '暂时无法读取或生成广告架构。'),
+    }));
+    ctx.effect(() => ctx.connection.fetch.register({
+      path: '/api/commerce/image-plan', methods: ['GET', 'POST'], requestBody: 'buffered',
+      fetch: skuWorkflowHandler(createImagePlanning(pool, harnessTextCompletion(ctx, {
+        maxTokens: 16_000, maxOutputBytes: 48_000, timeoutMs: 120_000,
+      }), {
+        readCompetitors: competitors.read, readListing: listings.read,
+      }), '暂时无法读取或生成图片方案。'),
     }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/keywords', methods: ['GET', 'POST'], requestBody: 'buffered',
