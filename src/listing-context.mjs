@@ -84,7 +84,7 @@ function readArchiveFacts(archive, { sku }, target, reference) {
   return facts;
 }
 
-export function readListingContext(pool, scope) {
+export function readListingContext(pool, scope, { includeAllKeywords = false } = {}) {
   const { workspace, product, sku, country } = scope;
   return transaction(pool, async db => {
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
@@ -101,7 +101,8 @@ export function readListingContext(pool, scope) {
     }
 
     const library = await readSiteKeywords(db, scope, snapshot);
-    const keywords = library.entries.filter(entry => !['negative', 'competitor'].includes(entry.category));
+    const keywords = includeAllKeywords ? library.entries :
+      library.entries.filter(entry => !['negative', 'competitor'].includes(entry.category));
     const pending = records(archive.issues)
       .filter(row => inScope(row, target.sku_code) && present(row.text))
       .map(({ kind, text }) => ({ kind, text }));

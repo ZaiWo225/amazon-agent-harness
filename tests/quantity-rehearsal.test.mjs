@@ -18,6 +18,8 @@ import { createListingGenerator, listingGenerationHandler } from '../src/listing
 import { harnessTextCompletion } from '../src/harness-completion.mjs';
 import { createProductListingStore } from '../src/product-listings.mjs';
 import { createCompetitorAnalysis, competitorAnalysisHandler } from '../src/competitor-analysis.mjs';
+import { createAdArchitecture } from '../src/ad-architecture.mjs';
+import { skuWorkflowHandler } from '../src/sku-workflow-reports.mjs';
 import { createQuantityFixture } from './fixtures/quantity-legacy.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
@@ -66,6 +68,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await checkListingContext(pool);
       await checkListingGeneration(pool);
       await checkCompetitorAnalysis(pool);
+      await checkAdArchitecture(pool);
       await checkAttachmentDownload(pool, bundle, stagingSchema);
       const save = createQuantityService(pool);
       await assert.rejects(save('session', 'w2 p s 1 3'), /不属于/);
@@ -289,6 +292,53 @@ async function checkCompetitorAnalysis(pool) {
   assert.equal((await call(scope, update)).status, 502);
   response = { ...response, findings: [{ ...response.findings[0], quote, factIds: ['other.sku'] }] };
   assert.equal((await call(scope, update)).status, 502);
+  assert.deepEqual((await (await call(scope)).json()).report, report);
+  assert.equal((await (await call({ ...scope, country: 'DE' })).json()).report, null);
+}
+
+async function checkAdArchitecture(pool) {
+  const scope = { workspace: 'w2', product: 'p2', sku: 's2', country: 'UK' };
+  const library = createKeywordLibrary(pool);
+  await library.save(scope, { action: 'import', revision: 3, operationId: randomUUID(),
+    source: 'Ad conflict fixture', text: 'Replacement filter inserts' });
+  let output;
+  let calls = 0;
+  const competitors = createCompetitorAnalysis(pool);
+  const listing = createProductListingStore(pool);
+  const service = createAdArchitecture(pool, async (_system, input) => {
+    calls++;
+    const context = JSON.parse(input);
+    assert.equal(context.listing.title, 'Example Brand First Title');
+    assert.deepEqual(context.keywords.map(item => item.term), ['water filter', 'legacy UK term']);
+    assert.equal(context.productTargets[0].asin, 'B0SYNTH001');
+    assert.ok(!input.includes('specification.txt'));
+    return { raw: JSON.stringify(output ?? {
+      groups: [{ role: 'control', intent: '核心意图', reason: '核心词', keywordIds: ['k1'] },
+        { role: 'expansion', intent: '长尾意图', reason: '扩展词', keywordIds: ['k1', 'k2'] }],
+      productTargets: [{ asin: 'B0SYNTH001', reason: '直接竞品' }], gaps: ['预算待确认'],
+    }), model: { provider: 'test', name: 'ad-test' } };
+  }, { readCompetitors: competitors.read, readListing: listing.read });
+  const route = skuWorkflowHandler(service, '无法生成广告架构。');
+  const call = (target, body) => route(new Request('http://localhost/' + '?' + new URLSearchParams(target),
+    body ? { method: 'POST', body: JSON.stringify(body) } : undefined));
+  const payload = { operationId: randomUUID(), expectedVersion: null, negativeMatch: 'phrase' };
+  const response = await call(scope, payload);
+  assert.equal(response.status, 200);
+  const { report } = await response.json();
+  assert.equal(report.keywordRevision, 4);
+  assert.equal(report.campaigns[0].groups[0].targets[0].match, 'exact');
+  assert.equal(report.campaigns[1].groups[0].targets[0].match, 'phrase');
+  assert.equal(report.campaigns[0].groups[0].targets[0].source.label, 'Test batch');
+  assert.equal(report.negatives[0].match, 'negative-phrase');
+  assert.equal(report.excluded[0].term, 'Replacement filter inserts');
+  const targeting = report.campaigns.find(campaign => campaign.type === 'manual-product');
+  assert.equal(targeting.groups[0].targets[0].url, 'https://www.amazon.co.uk/dp/B0SYNTH001');
+  assert.deepEqual((await (await call(scope, payload)).json()).report, report);
+  assert.equal(calls, 1);
+  assert.equal((await call(scope, { ...payload, negativeMatch: 'exact' })).status, 409);
+  assert.equal((await call({ ...scope, sku: 's' }, payload)).status, 404);
+  output = { groups: [{ role: 'control', intent: '测试', reason: '测试', keywordIds: ['unknown'] }], productTargets: [], gaps: [] };
+  assert.equal((await call(scope, { ...payload, operationId: randomUUID(), expectedVersion: report.version })).status, 502);
   assert.deepEqual((await (await call(scope)).json()).report, report);
   assert.equal((await (await call({ ...scope, country: 'DE' })).json()).report, null);
 }

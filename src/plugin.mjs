@@ -11,6 +11,8 @@ import { listingContextHandler } from './listing-context.mjs';
 import { createListingGenerator, listingGenerationHandler } from './listing-generation.mjs';
 import { harnessTextCompletion } from './harness-completion.mjs';
 import { competitorAnalysisHandler, createCompetitorAnalysis } from './competitor-analysis.mjs';
+import { createAdArchitecture } from './ad-architecture.mjs';
+import { skuWorkflowHandler } from './sku-workflow-reports.mjs';
 import { createProductListingStore, productListingsHandler } from './product-listings.mjs';
 
 export const name = 'amazon-p0-synthetic';
@@ -27,9 +29,16 @@ export async function apply(ctx) {
     const listings = createProductListingStore(pool);
     const complete = harnessTextCompletion(ctx);
     const generateListing = createListingGenerator(pool, complete);
+    const competitors = createCompetitorAnalysis(pool, harnessTextCompletion(ctx, { maxTokens: 10_000 }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/competitor-analysis', methods: ['GET', 'POST'], requestBody: 'buffered',
-      fetch: competitorAnalysisHandler(createCompetitorAnalysis(pool, harnessTextCompletion(ctx, { maxTokens: 10_000 }))),
+      fetch: competitorAnalysisHandler(competitors),
+    }));
+    ctx.effect(() => ctx.connection.fetch.register({
+      path: '/api/commerce/ad-architecture', methods: ['GET', 'POST'], requestBody: 'buffered',
+      fetch: skuWorkflowHandler(createAdArchitecture(pool, harnessTextCompletion(ctx, { maxTokens: 10_000 }), {
+        readCompetitors: competitors.read, readListing: listings.read,
+      }), '暂时无法读取或生成广告架构。'),
     }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/keywords', methods: ['GET', 'POST'], requestBody: 'buffered',

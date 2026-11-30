@@ -475,16 +475,105 @@ window.__ModuleLoader__.load({
         report && h(CompetitorReport, { report, country }));
     }
 
+    function AdvertisingReport({ report }) {
+      const sourceText = source => [source?.label, source?.locator ?? source?.line].filter(Boolean).join(' · ');
+      return h('div', null,
+        h('h3', null, '广告活动与广告组'),
+        h('p', null, '词库修订 ' + report.keywordRevision +
+          (report.listingVersion ? ' · 已参考保存的 Listing' : '') + (report.competitorVersion ? ' · 已参考竞品报告' : '')),
+        report.campaigns.map(campaign => h('section', { key: campaign.type + campaign.name },
+          h('h4', null, campaign.name),
+          h('ul', null, campaign.groups.map((group, index) => h('li', { key: index },
+            h('strong', null, group.intent), h('p', null, group.reason),
+            h('ul', null, group.targets.map(target => h('li', { key: target.id ?? target.asin ?? target.match },
+              target.term ?? (target.asin && h('a', { href: target.url, target: '_blank', rel: 'noopener noreferrer' }, target.asin)),
+              ' · ' + target.match, target.source && ' · ' + sourceText(target.source),
+              target.quote && h('blockquote', null, target.quote), target.reason && h('p', null, target.reason))))))))),
+        h('h3', null, '否定词'),
+        report.negatives.length > 0 ? h('ul', null, report.negatives.map(term => h('li', { key: term.key },
+          [term.term, term.match, sourceText(term.source)].filter(Boolean).join(' · ')))) : h('p', null, '该站点暂无已标记的否定词。'),
+        report.excluded.length > 0 && h('details', null, h('summary', null, '与否定词冲突的投放词'),
+          h('ul', null, report.excluded.map(term => h('li', { key: term.key }, term.term + ' · 否定词 ' + term.negativeTerm)))),
+        h('details', null, h('summary', null, '自动与类目定向取舍'),
+          h('ul', null, report.autoDecisions.map(decision => h('li', { key: decision.match },
+            decision.match + ' · ' + (decision.status === 'test' ? '初步测试' : '暂缓') + ' · ' + decision.reason))),
+          h('p', null, report.categoryDecision)),
+        report.omittedKeywordCount > 0 && h('p', null, '本轮另有 ' + report.omittedKeywordCount + ' 个词未进入模型输入。'),
+        h('details', { open: true }, h('summary', null, '投放前待核实'),
+          h('ul', null, report.gaps.map((gap, index) => h('li', { key: index }, gap)))));
+    }
+
+    function AdvertisingEditor({ product, sku, country }) {
+      const path = '/api/commerce/ad-architecture?' + new URLSearchParams({
+        workspace: product.workspace_id, product: product.id, sku: sku.id, country,
+      });
+      const [report, setReport] = React.useState(null);
+      const [negativeMatch, setNegativeMatch] = React.useState('exact');
+      const [busy, setBusy] = React.useState(true);
+      const [ready, setReady] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const [message, setMessage] = React.useState('');
+      const lifetime = React.useRef(null);
+      const lastRequest = React.useRef(null);
+      React.useEffect(() => {
+        const controller = new AbortController();
+        lifetime.current = controller.signal;
+        commerceRequest(path, null, controller.signal).then(result => {
+          if (controller.signal.aborted) return;
+          setReport(result.report);
+          setReady(true);
+          if (result.report?.negativeMatch) setNegativeMatch(result.report.negativeMatch);
+        }).catch(failure => {
+          if (!controller.signal.aborted) setError(failure.message);
+        }).finally(() => {
+          if (!controller.signal.aborted) setBusy(false);
+        });
+        return () => controller.abort();
+      }, [path]);
+      async function generate() {
+        const expectedVersion = report?.version ?? null;
+        const key = JSON.stringify([expectedVersion, negativeMatch]);
+        if (lastRequest.current?.key !== key) lastRequest.current = { key, id: crypto.randomUUID() };
+        const signal = lifetime.current;
+        setBusy(true);
+        setError('');
+        setMessage('');
+        try {
+          const result = await commerceRequest(path, { expectedVersion, negativeMatch, operationId: lastRequest.current.id }, signal);
+          if (signal.aborted) return;
+          setReport(result.report);
+          setMessage('广告架构已保存。');
+        } catch (failure) {
+          if (!signal.aborted) setError(failure.message);
+        } finally {
+          if (!signal.aborted) setBusy(false);
+        }
+      }
+      return h('div', { style: { maxWidth: 760, display: 'grid', gap: 12 } },
+        h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+          h('label', null, '词库否定词匹配 ', h('select', { value: negativeMatch, disabled: busy,
+            onChange: event => setNegativeMatch(event.target.value) },
+          h('option', { value: 'exact' }, '精准否定'), h('option', { value: 'phrase' }, '词组否定'))),
+          h('button', { type: 'button', style: actionStyle, disabled: busy || !ready, onClick: generate }, '生成并保存广告架构')),
+        busy && h('p', { role: 'status' }, '正在处理广告架构…'),
+        error && h('p', { role: 'alert' }, error),
+        message && h('p', { role: 'status' }, message),
+        report && h(AdvertisingReport, { report }));
+    }
+
     function ProductWorkflowPanel({ product, sku, workflow }) {
       const [country, setCountry] = React.useState('UK');
       const section = React.useRef(null);
       React.useEffect(() => { section.current?.scrollIntoView({ block: 'start' }); }, []);
-      const listing = workflow === 'listing';
-      const title = listing ? 'Listing' : '竞品分析';
+      const [title, Editor] = {
+        listing: ['Listing', ListingEditor],
+        competitors: ['竞品分析', CompetitorEditor],
+        advertising: ['广告架构', AdvertisingEditor],
+      }[workflow];
       return h('section', { ref: section }, h('h2', null, title + ' · ' + sku.code),
         h('label', null, title + ' 站点 ', h('select', { value: country, onChange: event => setCountry(event.target.value) },
           ['UK', 'DE', 'FR', 'IT', 'ES'].map(site => h('option', { key: site, value: site }, site)))),
-        h(listing ? ListingEditor : CompetitorEditor, { key: country, product, sku, country }));
+        h(Editor, { key: country, product, sku, country }));
     }
 
     function MigratedCatalog({ listing, offset, setOffset, onChat }) {
@@ -554,7 +643,8 @@ window.__ModuleLoader__.load({
                 button('生成修改命令', () => setEditingSku(row)))],
                 ['运营', row => h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
                   button('打开 Listing', () => setWorkflow({ sku: row, name: 'listing' })),
-                  button('打开竞品分析', () => setWorkflow({ sku: row, name: 'competitors' })))]] : [])],
+                  button('打开竞品分析', () => setWorkflow({ sku: row, name: 'competitors' })),
+                  button('打开广告架构', () => setWorkflow({ sku: row, name: 'advertising' })))]] : [])],
             detail.skus, 'id'),
             chatError && h('p', { role: 'alert' }, chatError),
             editingSku && h(QuantityCommand, { key: editingSku.id, product: detail.product, sku: editingSku }),
