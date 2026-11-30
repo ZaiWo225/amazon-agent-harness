@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { importLegacy } from '../scripts/legacy-data.mjs';
-import { createMigratedCatalog } from '../src/migrated-catalog.mjs';
+import { archiveHandler, createMigratedCatalog } from '../src/migrated-catalog.mjs';
 import { openPostgres } from '../src/postgres-products.mjs';
 import { createQuantityService, initializeQuantityRehearsal, parseQuantityCommand, quantitySchema,
   registerQuantityCommand } from '../src/quantity-rehearsal.mjs';
@@ -82,6 +82,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       const archive = JSON.parse(versions[2].content);
       assert.deepEqual(archive.skus, [{ id: 's', pack_quantity: 3, size: 'legacy' }, { id: 'other', pack_quantity: 9 }]);
       assert.deepEqual(archive.source_manifest, [{ evidence: 'preserved' }]);
+      await checkArchiveCatalog(catalog, createMigratedCatalog(pool, stagingSchema), versions);
       assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM amazon_quantity.archive_edit_receipts')).rows[0].n, 3);
       await pool.query('ALTER TABLE amazon_quantity.artifacts ALTER COLUMN legacy_row_order DROP IDENTITY');
       await pool.end();
@@ -132,6 +133,9 @@ async function checkInitialArchive(pool) {
       (id, workspace_id, kind, entity_id, title, deleted_at, legacy_row_order)
     VALUES ('missing-archive-trash','w','artifact',$1,'Trashed archive',$2,2)`, [artifactId, day]);
   await assert.rejects(save('initial', request), /档案在回收站/);
+  const deletedArchive = await archiveHandler(createMigratedCatalog(pool, quantitySchema))(
+    new Request('http://localhost/?workspace=w&product=p3'));
+  assert.equal(deletedArchive.status, 409);
   await pool.query("DELETE FROM amazon_quantity.management_trash WHERE id = 'missing-archive-trash'");
   await pool.query(`
     INSERT INTO amazon_quantity.artifacts (id, workspace_id, title, created_at) VALUES ($1,'w','Unusable archive',$2)`, [artifactId, day]);
@@ -165,6 +169,26 @@ async function checkInitialArchive(pool) {
   assert.equal(archive.manual_history[0].operation_id, a.operationId);
   const catalog = await createMigratedCatalog(pool, quantitySchema).detail('w', 'p3');
   assert.deepEqual(catalog.skus.map(s => [s.id, s.pack_quantity]), [['new', '7'], ['unknown', null]]);
+}
+
+async function checkArchiveCatalog(catalog, staging, stored) {
+  const get = archiveHandler(catalog);
+  const request = query => new Request('http://localhost/?' + query);
+  assert.equal((await get(request('workspace=w'))).status, 400);
+  assert.equal((await get(request('workspace=w2&product=p'))).status, 404);
+  const missing = await get(request('workspace=w&product=p3'));
+  assert.equal(missing.status, 200);
+  assert.deepEqual(await missing.json(), { versions: [] });
+  const result = await get(request('workspace=w&product=p'));
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('cache-control'), 'no-store');
+  const { versions } = await result.json();
+  assert.deepEqual(versions.map(version => version.version), ['4', '2']);
+  for (const version of versions) {
+    assert.equal(version.content, stored.find(row => row.version === version.version).content);
+  }
+  assert.deepEqual(versions.map(version => JSON.parse(version.content).skus[0].pack_quantity), [3, 2]);
+  assert.deepEqual((await staging.archive('w', 'p')).versions.map(version => version.version), ['2', '1']);
 }
 
 async function checkPartialArchive(pool) {

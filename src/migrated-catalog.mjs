@@ -1,7 +1,10 @@
-import { openPostgres } from './postgres-products.mjs';
+import { openPostgres, transaction } from './postgres-products.mjs';
 import { quantitySchema } from './quantity-rehearsal.mjs';
+import { QuantityError, readProductArchive } from './quantity-archive.mjs';
 
 const catalogPath = '/api/commerce/migrated-products';
+const archivePath = '/api/commerce/migrated-product-archive';
+const json = (data, status = 200) => Response.json(data, { status, headers: { 'cache-control': 'no-store' } });
 
 export function createMigratedCatalog(pool, schemaName) {
   if (schemaName !== quantitySchema && !/^amazon_stage_[a-f0-9]{24}$/.test(schemaName ?? '')) {
@@ -14,6 +17,15 @@ export function createMigratedCatalog(pool, schemaName) {
     FROM ${schema}.products p JOIN ${schema}.workspaces w ON w.id = p.workspace_id
     WHERE ${visible('workspace', 'w.id')} AND ${visible('product', 'p.id')}`;
   return {
+    async archive(workspaceId, productId) {
+      return transaction(pool, async db => {
+        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+        const { rowCount } = await db.query(`SELECT p.id ${activeProduct} AND w.id = $1 AND p.id = $2`,
+          [workspaceId, productId]);
+        if (!rowCount) return null;
+        return readProductArchive(db, schemaName, workspaceId, productId);
+      });
+    },
     async list(offset) {
       const { rows } = await pool.query(`
         SELECT p.id, p.workspace_id, p.name, p.brand, p.market, w.name AS workspace_name
@@ -43,7 +55,6 @@ export function createMigratedCatalog(pool, schemaName) {
 }
 
 export function catalogHandler(catalog) {
-  const json = (data, status = 200) => Response.json(data, { status, headers: { 'cache-control': 'no-store' } });
   return async request => {
     const params = new URL(request.url).searchParams;
     const productId = params.get('product');
@@ -65,6 +76,24 @@ export function catalogHandler(catalog) {
   };
 }
 
+export function archiveHandler(catalog) {
+  return async request => {
+    const params = new URL(request.url).searchParams;
+    const workspaceId = params.get('workspace');
+    const productId = params.get('product');
+    if (!productId || !workspaceId || productId.length > 200 || workspaceId.length > 200) {
+      return json({ error: '项目和产品标识无效。' }, 400);
+    }
+    try {
+      const archive = await catalog.archive(workspaceId, productId);
+      return archive ? json(archive) : json({ error: '在指定项目中找不到此产品。' }, 404);
+    } catch (error) {
+      if (error instanceof QuantityError) return json({ error: '档案异常或在回收站中，请核对后查看。' }, 409);
+      return json({ error: '暂时无法读取档案。' }, 503);
+    }
+  };
+}
+
 export function registerMigratedCatalog(ctx, rehearsalPool) {
   const databaseUrl = process.env.AMAZON_LEGACY_DATABASE_URL;
   const schemaName = process.env.AMAZON_LEGACY_SCHEMA;
@@ -78,5 +107,8 @@ export function registerMigratedCatalog(ctx, rehearsalPool) {
   const catalog = createMigratedCatalog(pool, rehearsalPool ? quantitySchema : schemaName);
   ctx.effect(() => ctx.connection.fetch.register({
     path: catalogPath, methods: ['GET'], requestBody: 'buffered', fetch: catalogHandler(catalog),
+  }));
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: archivePath, methods: ['GET'], requestBody: 'buffered', fetch: archiveHandler(catalog),
   }));
 }

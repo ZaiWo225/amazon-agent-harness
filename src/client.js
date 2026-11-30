@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M4 5h16v14H4z M4 10h16 M10 10v9' }));
     }
     const catalogPath = '/api/commerce/migrated-products';
+    const archivePath = '/api/commerce/migrated-product-archive';
     const actionStyle = { color: '#326957', padding: '6px 10px', border: '1px solid #e0e6dc', borderRadius: 6, background: '#f8faf6', fontSize: 12 };
     const cellStyle = { padding: '10px 12px', borderBottom: '1px solid #e6e9e6', textAlign: 'left', overflowWrap: 'anywhere' };
     function QuantityScope({ sessionId }) {
@@ -47,6 +48,57 @@ window.__ModuleLoader__.load({
       return h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 13 } },
         h('thead', null, h('tr', null, headers)), h('tbody', null, body));
     }
+    function ArchiveSnapshot({ version }) {
+      if (version.content === null) return h('p', null, '该版原文超过在线查看上限。');
+      let snapshot;
+      try { snapshot = JSON.parse(version.content); }
+      catch { return h('p', { role: 'alert' }, '档案原文无法读取。'); }
+      const text = value => typeof value === 'string' || typeof value === 'number' ? String(value) : '—';
+      const skus = Array.isArray(snapshot.skus)
+        ? snapshot.skus.filter(row => row && typeof row === 'object').map((row, index) => ({ ...row, rowKey: index }))
+        : [];
+      const sources = Array.isArray(snapshot.source_manifest) ? snapshot.source_manifest : [];
+      return h(React.Fragment, null,
+        h('p', null, `保存时间 ${text(version.created_at)}`),
+        skus.length ? catalogTable([
+          ['SKU 编码', row => text(row.code ?? row.id)], ['名称', row => text(row.name)],
+          ['档案中的每包装数量', row => text(row.pack_quantity)], ['规格', row => text(row.size)],
+        ], skus, 'rowKey') : h('p', null, '此版未记录 SKU。'),
+        h('details', { style: { marginTop: 12 } },
+          h('summary', null, `档案原文 · ${sources.length} 条来源记录`),
+          h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, version.content)));
+    }
+    function ArchivePanel({ product }) {
+      const [versions, setVersions] = React.useState(null);
+      const [error, setError] = React.useState('');
+      const [index, setIndex] = React.useState(0);
+      React.useEffect(() => {
+        const controller = new AbortController();
+        const query = new URLSearchParams({ workspace: product.workspace_id, product: product.id });
+        fetch(archivePath + '?' + query, { signal: controller.signal })
+          .then(async response => {
+            const value = await response.json();
+            if (controller.signal.aborted) return;
+            if (response.ok) setVersions(value.versions);
+            else setError(value.error ?? '暂时无法读取档案。');
+          })
+          .catch(() => {
+            if (!controller.signal.aborted) setError('暂时无法读取档案，请关闭后重新查看。');
+          });
+        return () => controller.abort();
+      }, [product.workspace_id, product.id]);
+      if (error) return h('p', { role: 'alert' }, error);
+      if (!versions) return h('p', { role: 'status' }, '正在读取产品档案…');
+      if (!versions.length) return h('p', { role: 'status' }, '还没有保存的产品档案。');
+      return h('section', { 'aria-label': '产品档案内容', style: { maxWidth: 1100 } },
+        h('div', { role: 'group', 'aria-label': '档案版本', style: { display: 'flex', gap: 8, marginTop: 12 } },
+          versions.map((version, position) => h('button', {
+            key: version.version, type: 'button', 'aria-pressed': position === index,
+            style: { ...actionStyle, fontWeight: position === index ? 650 : 400 },
+            onClick: () => setIndex(position),
+          }, `${position === 0 ? '当前版' : '上一版'} v${version.version}`))),
+        h(ArchiveSnapshot, { key: versions[index].version, version: versions[index] }));
+    }
     function QuantityCommand({ product, sku }) {
       const [quantity, setQuantity] = React.useState(sku.pack_quantity ?? '');
       const [copied, setCopied] = React.useState(false);
@@ -71,6 +123,7 @@ window.__ModuleLoader__.load({
       const [detail, setDetail] = React.useState(null);
       const [failure, setFailure] = React.useState('');
       const [editingSku, setEditingSku] = React.useState(null);
+      const [archiveOpen, setArchiveOpen] = React.useState(false);
       const [chatPending, setChatPending] = React.useState(false);
       const [chatError, setChatError] = React.useState('');
       React.useEffect(() => {
@@ -107,11 +160,15 @@ window.__ModuleLoader__.load({
             setDetail(null);
             setFailure('');
             setEditingSku(null);
+            setArchiveOpen(false);
             setChatError('');
           } }, '返回产品列表'),
           h('h1', null, selected.name),
           failure ? h('p', { role: 'alert' }, failure) : detail ? h(React.Fragment, null,
             h('p', null, [detail.product.workspace_name, detail.product.brand, detail.product.market].filter(Boolean).join(' · ')),
+            h('button', { type: 'button', style: actionStyle, 'aria-expanded': archiveOpen,
+              onClick: () => setArchiveOpen(!archiveOpen) }, archiveOpen ? '关闭产品档案' : '查看产品档案'),
+            archiveOpen && h(ArchivePanel, { key: detail.product.id, product: detail.product }),
             detail.product.description && h('p', { style: { whiteSpace: 'pre-wrap' } }, detail.product.description),
             h('h2', null, 'SKU'),
             catalogTable([['编码', text('code')], ['名称', text('name')],

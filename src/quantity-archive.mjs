@@ -14,39 +14,33 @@ export function initialQuantityArchiveId(productId) {
   return bytes.toString('hex');
 }
 
-export async function findQuantityArchive(db, { workspaceId, productId, skuId }) {
-  const canonicalId = initialQuantityArchiveId(productId);
-  const { rows } = await db.query(`
+function archiveHeads(schema) {
+  return `
     WITH candidates AS (
       SELECT a.id AS artifact_id, a.workspace_id, v.id, v.version,
         CASE WHEN v.content IS JSON OBJECT THEN v.content::jsonb END AS doc
-      FROM amazon_quantity.artifacts a LEFT JOIN amazon_quantity.artifact_versions v ON v.artifact_id = a.id
-      WHERE a.workspace_id = $1 OR a.id = $4
+      FROM ${schema}.artifacts a LEFT JOIN ${schema}.artifact_versions v ON v.artifact_id = a.id
+      WHERE a.workspace_id = $1 OR a.id = $3
     ), heads AS (
       SELECT DISTINCT ON (artifact_id) * FROM candidates
-      WHERE artifact_id = $4 OR doc->>'product_id' = $2
+      WHERE artifact_id = $3 OR doc->>'product_id' = $2
       ORDER BY artifact_id, (doc->>'product_id' = $2) DESC NULLS LAST, version DESC NULLS LAST
-    )
-    SELECT heads.id, artifact_id, version, workspace_id,
-      doc->>'product_id' = $2 AND doc->>'schema' = $5 AND jsonb_typeof(doc->'skus') = 'array'
+    ), checked AS (
+      SELECT heads.*,
+      doc->>'product_id' = $2 AND doc->>'schema' = $4 AND jsonb_typeof(doc->'skus') = 'array'
         AND jsonb_typeof(COALESCE(doc->'manual_history', '[]'::jsonb)) = 'array'
         AND NOT EXISTS (SELECT 1 FROM candidates c WHERE c.artifact_id = heads.artifact_id
-          AND c.doc->>'schema' = $5 AND c.doc->>'product_id' IS DISTINCT FROM $2) AS usable,
-      EXISTS (SELECT 1 FROM amazon_quantity.management_trash t
-        WHERE t.kind = 'artifact' AND t.entity_id = artifact_id) AS trashed,
-      COALESCE(entries.quantities, ARRAY[]::text[]) AS quantities,
-      entries.ambiguous AS ambiguous_sku
-    FROM heads LEFT JOIN amazon_quantity.skus target ON target.id = $3 AND target.product_id = $2
-    CROSS JOIN LATERAL (
-      SELECT array_agg(sku->>'pack_quantity') FILTER (WHERE sku->>'id' = $3) AS quantities,
-        bool_or(NULLIF(sku->>'id', '') IS NULL OR sku->>'code' = target.code) AS ambiguous
-      FROM jsonb_array_elements(
-        CASE WHEN jsonb_typeof(doc->'skus') = 'array' THEN doc->'skus' ELSE '[]'::jsonb END
-      ) sku
-    ) entries`, [workspaceId, productId, skuId, canonicalId, archiveFormat]);
+          AND c.doc->>'schema' = $4 AND c.doc->>'product_id' IS DISTINCT FROM $2) AS usable,
+      EXISTS (SELECT 1 FROM ${schema}.management_trash t
+        WHERE t.kind = 'artifact' AND t.entity_id = heads.artifact_id) AS trashed
+      FROM heads
+    )`;
+}
+
+async function uniqueArchive(db, schema, rows, workspaceId, canonicalId) {
   if (rows.length === 0) {
     const { rowCount } = await db.query(`
-      SELECT 1 FROM amazon_quantity.management_trash WHERE kind = 'artifact' AND entity_id = $1`, [canonicalId]);
+      SELECT 1 FROM ${schema}.management_trash WHERE kind = 'artifact' AND entity_id = $1`, [canonicalId]);
     if (rowCount) throw new QuantityError('产品档案在回收站中，请恢复后再保存。');
     return null;
   }
@@ -54,12 +48,55 @@ export async function findQuantityArchive(db, { workspaceId, productId, skuId })
   if (rows.length !== 1 || archive.workspace_id !== workspaceId || !archive.usable || archive.trashed) {
     throw new QuantityError('产品已有异常或冲突的结构化档案，请核对或恢复后再保存。');
   }
+  return archive;
+}
+
+export async function findQuantityArchive(db, { workspaceId, productId, skuId }) {
+  const schema = 'amazon_quantity';
+  const canonicalId = initialQuantityArchiveId(productId);
+  const { rows } = await db.query(`
+    ${archiveHeads(schema)}
+    SELECT checked.id, artifact_id, version, workspace_id, usable, trashed,
+      COALESCE(entries.quantities, ARRAY[]::text[]) AS quantities,
+      entries.ambiguous AS ambiguous_sku
+    FROM checked LEFT JOIN ${schema}.skus target ON target.id = $5 AND target.product_id = $2
+    CROSS JOIN LATERAL (
+      SELECT array_agg(sku->>'pack_quantity') FILTER (WHERE sku->>'id' = $5) AS quantities,
+        bool_or(NULLIF(sku->>'id', '') IS NULL OR sku->>'code' = target.code) AS ambiguous
+      FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(doc->'skus') = 'array' THEN doc->'skus' ELSE '[]'::jsonb END
+      ) sku
+    ) entries`, [workspaceId, productId, canonicalId, archiveFormat, skuId]);
+  const archive = await uniqueArchive(db, schema, rows, workspaceId, canonicalId);
+  if (!archive) return null;
   const missingSku = archive.quantities.length === 0;
   if (archive.quantities.length > 1 || (missingSku && archive.ambiguous_sku)) {
     throw new QuantityError('结构化档案中的 SKU 标识有冲突，请核对档案后再保存。');
   }
   return { id: archive.id, artifact_id: archive.artifact_id, version: archive.version,
     quantity: archive.quantities[0], missingSku };
+}
+
+export async function readProductArchive(db, schemaName, workspaceId, productId) {
+  if (schemaName !== 'amazon_quantity' && !/^amazon_stage_[a-f0-9]{24}$/.test(schemaName ?? '')) {
+    throw new Error('Invalid archive schema.');
+  }
+  const schema = `"${schemaName}"`;
+  const canonicalId = initialQuantityArchiveId(productId);
+  const { rows } = await db.query(`
+    ${archiveHeads(schema)}
+    SELECT artifact_id, workspace_id, usable, trashed FROM checked`,
+  [workspaceId, productId, canonicalId, archiveFormat]);
+  const archive = await uniqueArchive(db, schema, rows, workspaceId, canonicalId);
+  if (!archive) return { versions: [] };
+  const { rows: versions } = await db.query(`
+    SELECT version, created_at,
+      CASE WHEN octet_length(content) <= $4 THEN content END AS content
+    FROM ${schema}.artifact_versions
+    WHERE artifact_id = $1 AND CASE WHEN content IS JSON OBJECT
+      THEN content::jsonb->>'schema' = $2 AND content::jsonb->>'product_id' = $3 END
+    ORDER BY version DESC LIMIT 2`, [archive.artifact_id, archiveFormat, productId, maxArchiveBytes]);
+  return { versions };
 }
 
 function archiveSku(row) {

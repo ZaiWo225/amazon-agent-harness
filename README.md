@@ -14,6 +14,8 @@ PostgreSQL 试运行通过同一个原生聊天入口连接隔离数据库。使
 
 SKU 包装数量修改使用独立演练模式。打开「数据管理」，在产品页点击目标 SKU 的「在对话中修改数量」，对当前 SKU 查询或指定新数量。聊天显示 PostgreSQL 收据，重新打开产品页即可核对。产品页也提供 `/pack-quantity` 命令入口。见 [启动和验收记录](docs/SKU-QUANTITY-REHEARSAL-2026-11-30.md)。
 
+产品详情的「查看产品档案」提供当前版和上一版的 SKU 数量、规格及档案原文。见 [档案查看与验收](docs/PRODUCT-ARCHIVE-VIEW-2026-12-01.md)。
+
 ## 安装与启动
 
 Node >=24.9.0；本机验证 Node 24.14.0。上游及依赖版本见 upstream.json 和 package-lock.json。
