@@ -16,7 +16,9 @@ export async function createQuantityFixture(root, legacyApp) {
     skus: [{ id: 's', pack_quantity: 2, size: 'legacy' }, { id: 'other', pack_quantity: 9 }],
     source_manifest: [{ evidence: 'preserved' }] };
   const crossArchive = { schema: 'product-intake/v1', product_id: 'p2',
-    skus: [{ id: 's2', pack_quantity: 5 }], source_manifest: [] };
+    skus: [{ id: 's2', pack_quantity: 5 }], source_manifest: [],
+    keyword_libraries: [{ country: 'UK', filename: 'UK research', entries: [{ text: 'legacy UK term', locator: 'line 4' }] }],
+    keyword_overrides: { DE: { text: 'Manueller Begriff\nMANUELLER BEGRIFF' } } };
   const partialArchive = { schema: 'product-intake/v1', product_id: 'p4', product: { name: 'Partial archive product' },
     skus: [{ id: 'kept', code: 'KEEP', pack_quantity: 12, size: 'from existing archive', evidence: ['partial-source'] }],
     common_facts: [{ value: 'prior verified specification', evidence: ['partial-source'] }],

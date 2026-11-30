@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +12,7 @@ import { createQuantityService, initializeQuantityRehearsal, parseQuantityComman
 import { quantityChatTools, quantityScopeResponse, registerQuantityChat, requestedQuantity } from '../src/quantity-chat.mjs';
 import { initialQuantityArchiveId } from '../src/quantity-archive.mjs';
 import { attachmentHandler, openMigratedAttachments } from '../src/migrated-attachments.mjs';
+import { createKeywordLibrary } from '../src/keyword-library.mjs';
 import { createQuantityFixture } from './fixtures/quantity-legacy.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
@@ -56,6 +57,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       pool = openPostgres(url.href);
       const { stagingSchema } = await importLegacy(pool, bundle);
       await initializeQuantityRehearsal(pool, stagingSchema);
+      await checkKeywords(pool);
       await checkAttachmentDownload(pool, bundle, stagingSchema);
       const save = createQuantityService(pool);
       await assert.rejects(save('session', 'w2 p s 1 3'), /不属于/);
@@ -107,6 +109,26 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       }
     }
   });
+
+async function checkKeywords(pool) {
+  const library = createKeywordLibrary(pool);
+  const scope = { workspace: 'w2', product: 'p2', country: 'UK' };
+  const german = { ...scope, country: 'DE' };
+  assert.equal((await library.read(german)).entries.length, 1);
+  assert.equal((await library.read(scope)).entries[0].source.locator, 'line 4');
+  await assert.rejects(library.read({ ...scope, workspace: 'w' }), /找不到/);
+  const edit = { action: 'import', revision: 0, operationId: randomUUID(), source: 'Test batch',
+    text: 'water filter\nWater   Filter\nＷａｔｅｒ filter\nlegacy UK term\nreplacement filter' };
+  const results = await Promise.all([library.save(scope, edit), library.save(scope, edit)]);
+  assert.deepEqual(results, Array(2).fill({ revision: 1, total: 3, added: 2, duplicates: 3 }));
+  await assert.rejects(library.save(scope, { ...edit, text: 'different payload' }), /另一项/);
+  await assert.rejects(library.save(scope, { ...edit, operationId: randomUUID() }), /已更新/);
+  await library.save(scope, { action: 'classify', key: 'water filter', category: 'core',
+    operationId: randomUUID(), revision: 1 });
+  assert.deepEqual((await library.read(scope)).entries.map(item => [item.term, item.category]),
+    [['legacy UK term', 'unclassified'], ['water filter', 'core'], ['replacement filter', 'unclassified']]);
+  assert.equal((await library.read(german)).revision, 0);
+}
 
 async function checkAttachmentDownload(pool, bundle, stagingSchema) {
   const { rows: [marker] } = await pool.query('SELECT sha256 FROM amazon_quantity.import_source');

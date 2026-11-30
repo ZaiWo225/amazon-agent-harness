@@ -6,6 +6,7 @@ import { registerPostgresTools } from './postgres-tools.mjs';
 import { openPostgres } from './postgres-products.mjs';
 import { initializeQuantityRehearsal, registerQuantityCommand } from './quantity-rehearsal.mjs';
 import { quantityScopeResponse, registerQuantityChat } from './quantity-chat.mjs';
+import { createKeywordLibrary, keywordLibraryHandler } from './keyword-library.mjs';
 
 export const name = 'amazon-p0-synthetic';
 export const inject = ['tools', 'webServer', 'connection', 'commands', 'systemPrompt'];
@@ -18,6 +19,10 @@ export async function apply(ctx) {
     await registerCommerceUI(ctx, pool);
     registerQuantityCommand(ctx, pool);
     registerQuantityChat(ctx, pool);
+    ctx.effect(() => ctx.connection.fetch.register({
+      path: '/api/commerce/keywords', methods: ['GET', 'POST'], requestBody: 'buffered',
+      fetch: keywordLibraryHandler(createKeywordLibrary(pool)),
+    }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/quantity-scope', methods: ['GET'], requestBody: 'buffered',
       fetch: quantityScopeResponse(pool),

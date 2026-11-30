@@ -99,6 +99,74 @@ window.__ModuleLoader__.load({
           }, `${position === 0 ? '当前版' : '上一版'} v${version.version}`))),
         h(ArchiveSnapshot, { key: versions[index].version, version: versions[index] }));
     }
+    const keywordCategories = { unclassified: '未分类', core: '核心词', 'long-tail': '长尾词', competitor: '竞品词', negative: '否定词' };
+    function KeywordLibrary({ product, country }) {
+      const [library, setLibrary] = React.useState(null);
+      const [source, setSource] = React.useState('');
+      const [terms, setTerms] = React.useState('');
+      const [filter, setFilter] = React.useState('');
+      const [limit, setLimit] = React.useState(50);
+      const [busy, setBusy] = React.useState(false);
+      const [message, setMessage] = React.useState('');
+      const retry = React.useRef(null);
+      const endpoint = '/api/commerce/keywords?' + new URLSearchParams({ workspace: product.workspace_id, product: product.id, country });
+      async function request(options) {
+        const response = await fetch(endpoint, options);
+        const value = await response.json();
+        if (!response.ok) throw new Error(value.error ?? '关键词请求失败。');
+        return value;
+      }
+      React.useEffect(() => {
+        const controller = new AbortController();
+        request({ signal: controller.signal }).then(value => {
+          if (!controller.signal.aborted) setLibrary(value);
+        }).catch(error => { if (!controller.signal.aborted) setMessage(error.message); });
+        return () => controller.abort();
+      }, [endpoint]);
+      async function save(edit) {
+        const data = { ...edit, revision: library.revision };
+        const fingerprint = JSON.stringify(data);
+        if (retry.current?.fingerprint !== fingerprint) retry.current = { fingerprint, id: crypto.randomUUID() };
+        setBusy(true);
+        setMessage('');
+        try {
+          const result = await request({ method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ ...data, operationId: retry.current.id }) });
+          setLibrary(await request());
+          retry.current = null;
+          setMessage(edit.action === 'import' ? `新增 ${result.added} 条，跳过重复 ${result.duplicates} 条。` : '分类已保存。');
+        } catch (error) {
+          setMessage(error.message);
+        } finally {
+          setBusy(false);
+        }
+      }
+      const entries = library?.entries.filter(entry => !filter || entry.category === filter) ?? [];
+      return h('section', { 'aria-label': '站点关键词库' },
+        h('p', { role: 'status' }, message || (library ? `共 ${library.entries.length} 条关键词` : '正在读取关键词…')),
+        library && h(React.Fragment, null,
+          h('form', { onSubmit: event => { event.preventDefault(); if (!busy) save({ action: 'import', source, text: terms }); } },
+            h('label', null, '来源 ', h('input', { value: source, required: true, maxLength: 200, onChange: e => setSource(e.target.value) })),
+            h('label', { style: { display: 'block' } }, '关键词（每行一条）',
+              h('textarea', { rows: 5, value: terms, required: true, maxLength: 60000, style: { display: 'block', width: '100%' },
+                onChange: e => setTerms(e.target.value) })),
+            h('button', { type: 'submit', disabled: busy, style: actionStyle }, '导入关键词')),
+          h('label', null, '筛选分类 ', h('select', { value: filter, onChange: e => { setFilter(e.target.value); setLimit(50); } },
+            h('option', { value: '' }, '全部'), Object.entries(keywordCategories).map(([key, label]) => h('option', { key, value: key }, label)))),
+          catalogTable([['关键词', row => row.term], ['来源', row => row.source.label + ' · 第 ' + row.source.line + ' 行'],
+            ['分类', row => h('select', { value: row.category, disabled: busy, 'aria-label': '分类 ' + row.term,
+              onChange: e => save({ action: 'classify', key: row.key, category: e.target.value }) },
+            Object.entries(keywordCategories).map(([key, label]) => h('option', { key, value: key }, label)))]], entries.slice(0, limit), 'key'),
+          limit < entries.length && h('button', { type: 'button', style: actionStyle, onClick: () => setLimit(limit + 50) }, '查看更多')));
+    }
+    function KeywordPanel({ product }) {
+      const countries = ['DE', 'ES', 'FR', 'IT', 'UK'];
+      const [country, setCountry] = React.useState(countries.includes(product.market) ? product.market : 'UK');
+      return h(React.Fragment, null,
+        h('label', null, '关键词站点 ', h('select', { value: country, onChange: e => setCountry(e.target.value) },
+          countries.map(code => h('option', { key: code, value: code }, code)))),
+        h(KeywordLibrary, { key: country, product, country }));
+    }
     function AttachmentDownload({ product, asset }) {
       const [busy, setBusy] = React.useState(false);
       const [message, setMessage] = React.useState('');
@@ -160,6 +228,7 @@ window.__ModuleLoader__.load({
       const [failure, setFailure] = React.useState('');
       const [editingSku, setEditingSku] = React.useState(null);
       const [archiveOpen, setArchiveOpen] = React.useState(false);
+      const [keywordsOpen, setKeywordsOpen] = React.useState(false);
       const [chatPending, setChatPending] = React.useState(false);
       const [chatError, setChatError] = React.useState('');
       React.useEffect(() => {
@@ -197,6 +266,7 @@ window.__ModuleLoader__.load({
             setFailure('');
             setEditingSku(null);
             setArchiveOpen(false);
+            setKeywordsOpen(false);
             setChatError('');
           } }, '返回产品列表'),
           h('h1', null, selected.name),
@@ -205,6 +275,9 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', style: actionStyle, 'aria-expanded': archiveOpen,
               onClick: () => setArchiveOpen(!archiveOpen) }, archiveOpen ? '关闭产品档案' : '查看产品档案'),
             archiveOpen && h(ArchivePanel, { key: detail.product.id, product: detail.product }),
+            listing.quantityEditing && h('button', { type: 'button', style: actionStyle, 'aria-expanded': keywordsOpen,
+              onClick: () => setKeywordsOpen(!keywordsOpen) }, keywordsOpen ? '关闭关键词库' : '打开关键词库'),
+            keywordsOpen && h(KeywordPanel, { key: detail.product.id, product: detail.product }),
             detail.product.description && h('p', { style: { whiteSpace: 'pre-wrap' } }, detail.product.description),
             h('h2', null, 'SKU'),
             catalogTable([['编码', text('code')], ['名称', text('name')],

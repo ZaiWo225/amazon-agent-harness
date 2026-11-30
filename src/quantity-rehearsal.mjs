@@ -8,6 +8,7 @@ export { QuantityError };
 const migration = new URL('../sql/002-quantity-rehearsal.sql', import.meta.url);
 const chatMigration = new URL('../sql/003-quantity-chat.sql', import.meta.url);
 const archiveMigration = new URL('../sql/004-quantity-archive.sql', import.meta.url);
+const keywordMigration = new URL('../sql/005-keyword-library.sql', import.meta.url);
 const tables = ['workspaces', 'products', 'skus', 'agent_facts', 'management_trash', 'assets',
   'artifacts', 'tasks', 'artifact_versions', 'archive_edit_receipts'];
 const identifier = '[a-zA-Z0-9_-]{1,80}';
@@ -26,8 +27,8 @@ export function parseQuantityCommand(raw) {
 
 export async function initializeQuantityRehearsal(pool, sourceSchema) {
   if (!/^amazon_stage_[a-f0-9]{24}$/.test(sourceSchema ?? '')) throw new Error('Invalid migration stage');
-  const [ddl, chatDdl, archiveDdl] = await Promise.all(
-    [migration, chatMigration, archiveMigration].map(file => readFile(file, 'utf8')));
+  const [ddl, chatDdl, archiveDdl, keywordDdl] = await Promise.all(
+    [migration, chatMigration, archiveMigration, keywordMigration].map(file => readFile(file, 'utf8')));
   return transaction(pool, async db => {
     const { rows: [database] } = await db.query('SELECT current_database() AS name');
     if (!/^amazon_quantity_(rehearsal|test)(_[a-z0-9]+)?$/.test(database.name)) {
@@ -42,6 +43,7 @@ export async function initializeQuantityRehearsal(pool, sourceSchema) {
       if (origin?.sha256 !== source.sha256) throw new Error('Existing rehearsal uses another snapshot.');
       await db.query(chatDdl);
       await db.query(archiveDdl);
+      await db.query(keywordDdl);
       return;
     }
     await db.query('CREATE SCHEMA amazon_quantity');
@@ -57,6 +59,7 @@ export async function initializeQuantityRehearsal(pool, sourceSchema) {
     await db.query(ddl);
     await db.query(chatDdl);
     await db.query(archiveDdl);
+    await db.query(keywordDdl);
     await db.query('CREATE TABLE amazon_quantity.import_source (sha256 text PRIMARY KEY)');
     await db.query('INSERT INTO amazon_quantity.import_source VALUES ($1)', [source.sha256]);
   });
