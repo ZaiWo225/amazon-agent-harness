@@ -9,7 +9,7 @@ export function openPostgres(connectionString) {
   return new pg.Pool({ connectionString, max: 4, connectionTimeoutMillis: 5_000, statement_timeout: 15_000 });
 }
 
-async function transaction(pool, execute) {
+export async function transaction(pool, execute) {
   const connection = await pool.connect();
   let discard = false;
   try {

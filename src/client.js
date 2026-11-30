@@ -27,10 +27,30 @@ window.__ModuleLoader__.load({
       return h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 13 } },
         h('thead', null, h('tr', null, headers)), h('tbody', null, body));
     }
+    function QuantityCommand({ product, sku }) {
+      const [quantity, setQuantity] = React.useState(sku.pack_quantity ?? '');
+      const [copied, setCopied] = React.useState(false);
+      const valid = /^[1-9][0-9]{0,3}$/.test(quantity) && Number(quantity) <= 1000;
+      const command = valid
+        ? ['/pack-quantity', product.workspace_id, product.id, sku.id, sku.revision, quantity].join(' ')
+        : '';
+      return h('div', { style: { padding: '12px 0', display: 'grid', gap: 8 } },
+        h('label', null, `${sku.code} 的新数量（每包装） `,
+          h('input', { type: 'number', min: 1, max: 1000, step: 1, value: quantity,
+            onChange: event => { setQuantity(event.target.value); setCopied(false); } })),
+        command && h('input', { 'aria-label': '包装数量聊天命令', readOnly: true, value: command,
+          onFocus: event => event.target.select(), style: { width: '100%' } }),
+        command && h('button', { type: 'button', style: actionStyle, onClick: async () => {
+          try { await navigator.clipboard.writeText(command); setCopied(true); }
+          catch { setCopied(false); }
+        } }, copied ? '已复制' : '复制聊天命令'),
+        h('small', null, '把命令粘贴到聊天并发送。每个对话对应一个产品。'));
+    }
     function MigratedCatalog({ listing, offset, setOffset }) {
       const [selected, setSelected] = React.useState(null);
       const [detail, setDetail] = React.useState(null);
       const [failure, setFailure] = React.useState('');
+      const [editingSku, setEditingSku] = React.useState(null);
       React.useEffect(() => {
         if (!selected) return;
         const controller = new AbortController();
@@ -49,14 +69,17 @@ window.__ModuleLoader__.load({
       let content;
       if (selected) {
         content = h(React.Fragment, null,
-          button('返回产品列表', () => { setSelected(null); setDetail(null); setFailure(''); }),
+          button('返回产品列表', () => { setSelected(null); setDetail(null); setFailure(''); setEditingSku(null); }),
           h('h1', null, selected.name),
           failure ? h('p', { role: 'alert' }, failure) : detail ? h(React.Fragment, null,
             h('p', null, [detail.product.workspace_name, detail.product.brand, detail.product.market].filter(Boolean).join(' · ')),
             detail.product.description && h('p', { style: { whiteSpace: 'pre-wrap' } }, detail.product.description),
             h('h2', null, 'SKU'),
             catalogTable([['编码', text('code')], ['名称', text('name')],
-              ['每包装数量', text('pack_quantity')], ['规格原文', text('attributes')]], detail.skus, 'id'),
+              ['每包装数量', text('pack_quantity')], ['规格原文', text('attributes')],
+              ...(listing.quantityEditing ? [['包装数量操作', row => button('生成修改命令', () => setEditingSku(row))]] : [])],
+            detail.skus, 'id'),
+            editingSku && h(QuantityCommand, { key: editingSku.id, product: detail.product, sku: editingSku }),
             h('h2', null, '项目来源'),
             catalogTable([['文件名', text('filename')], ['类型', text('mime_type')], ['字节数', text('size')]], detail.sources, 'id'),
             detail.truncated && h('p', null, 'SKU 和来源各最多显示 100 条。'))
@@ -95,7 +118,8 @@ window.__ModuleLoader__.load({
         h('header', { style: { minHeight: 58, padding: '12px 24px', borderBottom: '1px solid #e6e9e6', display: 'flex', alignItems: 'center', gap: 12 } },
           h(DataIcon), h('strong', { style: { fontSize: 14 } }, '数据管理'),
           h('span', { style: { marginLeft: 'auto', fontSize: 11, color: '#626f65' } },
-            demo ? '示例模式' : catalog?.enabled ? '迁移演练库 · 只读' : ''),
+            demo ? '示例模式' : catalog?.enabled
+              ? (catalog.listing.quantityEditing ? '演练库 · 可修改包装数量' : '迁移演练库 · 只读') : ''),
           catalog?.enabled && h('button', { type: 'button', onClick: () => setShowDemo(!showDemo), style: actionStyle },
             showDemo ? '查看迁移产品' : '查看示例文案'),
           h('button', { type: 'button', onClick: onBack, style: actionStyle }, '返回对话')),
@@ -105,8 +129,14 @@ window.__ModuleLoader__.load({
               catalog?.error ?? '正在检查数据连接…'));
     }
     return {
-      inject: ['slots', 'layout'],
+      inject: ['slots', 'layout', 'sessions'],
       apply(ctx) {
+        ctx.on('command/executed', (sessionId, name, result) => {
+          if (name !== 'pack-quantity' || !result.text) return;
+          const scope = ctx.get('sessions').scope(sessionId);
+          const conversation = scope?.get('conversation');
+          conversation?.input.for(scope).notify(result.kind === 'error' ? 'error' : 'info', result.text);
+        });
         ctx.effect(() => {
           const receive = async event => {
             const frame = document.querySelector('iframe[title="电商数据管理"]');

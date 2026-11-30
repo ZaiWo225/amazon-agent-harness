@@ -1,9 +1,10 @@
 import { openPostgres } from './postgres-products.mjs';
+import { quantitySchema } from './quantity-rehearsal.mjs';
 
 const catalogPath = '/api/commerce/migrated-products';
 
 export function createMigratedCatalog(pool, schemaName) {
-  if (typeof schemaName !== 'string' || !/^amazon_stage_[a-f0-9]{24}$/.test(schemaName)) {
+  if (schemaName !== quantitySchema && !/^amazon_stage_[a-f0-9]{24}$/.test(schemaName ?? '')) {
     throw new Error('AMAZON_LEGACY_SCHEMA must name a verified migration stage.');
   }
   const schema = `"${schemaName}"`;
@@ -17,7 +18,8 @@ export function createMigratedCatalog(pool, schemaName) {
       const { rows } = await pool.query(`
         SELECT p.id, p.workspace_id, p.name, p.brand, p.market, w.name AS workspace_name
         ${activeProduct} ORDER BY p.legacy_row_order LIMIT 51 OFFSET $1`, [offset]);
-      return { products: rows.slice(0, 50), nextOffset: rows.length > 50 ? offset + 50 : null };
+      return { products: rows.slice(0, 50), nextOffset: rows.length > 50 ? offset + 50 : null,
+        quantityEditing: schemaName === quantitySchema };
     },
     async detail(workspaceId, productId) {
       const { rows: [product] } = await pool.query(`
@@ -26,7 +28,7 @@ export function createMigratedCatalog(pool, schemaName) {
       if (!product) return null;
       const [skuList, sourceList] = await Promise.all([
         pool.query(`
-          SELECT s.id, s.code, s.name, s.attributes, f.pack_quantity
+          SELECT s.id, s.code, s.name, s.attributes, f.pack_quantity, COALESCE(f.revision, 0) AS revision
           FROM ${schema}.skus s LEFT JOIN ${schema}.agent_facts f ON f.sku_id = s.id
           WHERE s.product_id = $1 AND ${visible('sku', 's.id')} ORDER BY s.legacy_row_order LIMIT 101`, [productId]),
         pool.query(`
@@ -63,14 +65,17 @@ export function catalogHandler(catalog) {
   };
 }
 
-export function registerMigratedCatalog(ctx) {
+export function registerMigratedCatalog(ctx, rehearsalPool) {
   const databaseUrl = process.env.AMAZON_LEGACY_DATABASE_URL;
   const schemaName = process.env.AMAZON_LEGACY_SCHEMA;
-  if (!databaseUrl && !schemaName) return;
-  const pool = openPostgres(databaseUrl);
-  ctx.effect(() => () => pool.end());
-  pool.on('error', () => console.error('amazon-catalog: PostgreSQL idle connection lost'));
-  const catalog = createMigratedCatalog(pool, schemaName);
+  if (!rehearsalPool && !databaseUrl && !schemaName) return;
+  const pool = rehearsalPool ?? openPostgres(databaseUrl);
+  if (!rehearsalPool) {
+    if (schemaName === quantitySchema) throw new Error('The writable catalog requires the quantity rehearsal profile.');
+    ctx.effect(() => () => pool.end());
+    pool.on('error', () => console.error('amazon-catalog: PostgreSQL idle connection lost'));
+  }
+  const catalog = createMigratedCatalog(pool, rehearsalPool ? quantitySchema : schemaName);
   ctx.effect(() => ctx.connection.fetch.register({
     path: catalogPath, methods: ['GET'], requestBody: 'buffered', fetch: catalogHandler(catalog),
   }));

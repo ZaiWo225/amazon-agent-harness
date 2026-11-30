@@ -15,10 +15,21 @@ test('native module pairs a sidebar entry with a main panel and preserves return
     }); } } },
   });
   const registrations = [];
+  const notices = [];
+  let onCommand;
   let selected = 'amazon-data';
+  const scope = { get: () => ({ input: { for: active => {
+    assert.equal(active, scope);
+    return { notify: (level, message) => notices.push([level, message]) };
+  } } }) };
   plugin.apply({
     slots: { inject: (_name, callback) => callback(), register: (entry, component) => { registrations.push({ entry, component }); } },
     layout: { selectPanel: id => { selected = id; } }, effect: () => {},
+    get: () => ({ scope: sessionId => sessionId === 'editing-session' ? scope : undefined }),
+    on: (event, handler) => {
+      assert.equal(event, 'command/executed');
+      onCommand = handler;
+    },
   });
   const nav = registrations.find(x => x.entry.name === 'sidebar.panellist');
   const panel = registrations.find(x => x.entry.name === 'main');
@@ -32,6 +43,11 @@ test('native module pairs a sidebar entry with a main panel and preserves return
   props.onBack();
   assert.equal(selected, null);
   assert.equal(registrations.filter(x => x.entry.name.startsWith('sidebar.brand')).length, 2);
+  onCommand('editing-session', 'other-command', { kind: 'success', text: 'unrelated' });
+  onCommand('inactive-session', 'pack-quantity', { kind: 'success', text: 'other session' });
+  onCommand('editing-session', 'pack-quantity', { kind: 'success', text: 'saved' });
+  onCommand('editing-session', 'pack-quantity', { kind: 'error', text: 'stale' });
+  assert.deepEqual(notices, [['info', 'saved'], ['error', 'stale']]);
 });
 
 test('demo asset has a static restricted route, explicit sample notice and valid script; disposal unregisters it', async () => {
@@ -71,7 +87,7 @@ test('message bridge rejects other frames and binds downloads to the previewed h
     Number, JSON, Error,
   };
   vm.runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), context);
-  plugin.apply({ slots: { inject() {} }, effect: effect => effect() });
+  plugin.apply({ slots: { inject() {} }, effect: effect => effect(), on() {} });
   const data = { type: 'listing-request', requestId: 1, body: { action: 'download', id: 'uk', hash: 'old' } };
   await receive({ source: {}, origin: 'null', data });
   assert.equal(calls, 0);

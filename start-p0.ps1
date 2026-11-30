@@ -1,10 +1,12 @@
-param([switch]$PostgresPilot)
+param([switch]$PostgresPilot, [switch]$QuantityRehearsal)
 
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $profile = 'amazon-p0'
 $port = 3081
 $runtimeHome = '.harness-home'
+if ($PostgresPilot -and $QuantityRehearsal) { throw 'Choose one rehearsal profile.' }
+if (-not $QuantityRehearsal) { Remove-Item Env:AMAZON_QUANTITY_DATABASE_URL -ErrorAction SilentlyContinue }
 if ($PostgresPilot) {
     if (-not $env:AMAZON_P1_DATABASE_URL) { throw 'Set AMAZON_P1_DATABASE_URL to an isolated test database.' }
     $profile = 'amazon-p1'
@@ -12,6 +14,14 @@ if ($PostgresPilot) {
     $runtimeHome = 'test-results/p1-harness-home'
 } else {
     Remove-Item Env:AMAZON_P1_DATABASE_URL -ErrorAction SilentlyContinue
+}
+if ($QuantityRehearsal) {
+    if (-not $env:AMAZON_QUANTITY_DATABASE_URL -or -not $env:AMAZON_QUANTITY_SOURCE_SCHEMA) {
+        throw 'Set AMAZON_QUANTITY_DATABASE_URL and AMAZON_QUANTITY_SOURCE_SCHEMA for the dedicated rehearsal.'
+    }
+    $profile = 'amazon-quantity'
+    $port = 3085
+    $runtimeHome = 'test-results/quantity-harness-home'
 }
 $env:DSH_HOME = Join-Path $PSScriptRoot $runtimeHome
 $env:DSH_TELEMETRY_MODE = 'DISABLED'

@@ -3,10 +3,22 @@ import { createProbeStore } from './probe-store.mjs';
 import { resolve } from 'node:path';
 import { registerCommerceUI } from './commerce-ui.mjs';
 import { registerPostgresTools } from './postgres-tools.mjs';
+import { openPostgres } from './postgres-products.mjs';
+import { initializeQuantityRehearsal, registerQuantityCommand } from './quantity-rehearsal.mjs';
 
 export const name = 'amazon-p0-synthetic';
-export const inject = ['tools', 'webServer', 'connection'];
+export const inject = ['tools', 'webServer', 'connection', 'commands'];
 export async function apply(ctx) {
+  if (process.env.AMAZON_QUANTITY_DATABASE_URL) {
+    const pool = openPostgres(process.env.AMAZON_QUANTITY_DATABASE_URL);
+    ctx.effect(() => () => pool.end());
+    pool.on('error', () => console.error('amazon-quantity: PostgreSQL idle connection lost'));
+    await initializeQuantityRehearsal(pool, process.env.AMAZON_QUANTITY_SOURCE_SCHEMA);
+    registerCommerceUI(ctx, pool);
+    registerQuantityCommand(ctx, pool);
+    console.info('amazon-quantity: rehearsal catalog and command loaded');
+    return;
+  }
   registerCommerceUI(ctx);
   if (process.env.AMAZON_P1_DATABASE_URL) {
     await registerPostgresTools(ctx, process.env.AMAZON_P1_DATABASE_URL);

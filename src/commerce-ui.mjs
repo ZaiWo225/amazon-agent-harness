@@ -18,8 +18,8 @@ export async function commerceResponse() {
   });
 }
 
-export function registerCommerceUI(ctx) {
-  registerMigratedCatalog(ctx);
+export function registerCommerceUI(ctx, rehearsalPool) {
+  registerMigratedCatalog(ctx, rehearsalPool);
   ctx.effect(() => ctx.webServer.register({
     path: DATA_PATH, kind: 'exact', resource: commerceResponse,
   }));

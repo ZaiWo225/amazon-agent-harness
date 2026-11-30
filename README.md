@@ -1,14 +1,16 @@
-# Amazon Agent Harness — P0
+# Amazon Agent Harness
 
-已接入你确认的界面：原生聊天窗口保留，品牌为“Amazon 运营 Agent”，左侧新增“数据管理”，主区提供产品资料和 Listing 文案演示。页面始终标注示例模式，尚未连接真实产品库；不是生产数据管理交付。见 [界面接入与验证](docs/COMMERCE-UI-INTEGRATION-2026-11-12.md) 和 [数据管理规划](docs/DATA-MANAGEMENT-PLAN-2026-11-12.md)。Harness 是底层框架。
+这是 Amazon Agent 的独立迁移演练项目。DeepSeek Harness 提供原生聊天和插件入口。左侧「数据管理」提供产品资料和 Listing 文案入口。见 [界面接入与验证](docs/COMMERCE-UI-INTEGRATION-2026-11-12.md) 和 [数据管理规划](docs/DATA-MANAGEMENT-PLAN-2026-11-12.md)。
 
-2026-11-12。独立的技术验证项目，原项目位于 `E:/AI-Workspace/amazon agent`。没有导入真实产品或执行正式切换。
+原项目位于 `E:/AI-Workspace/amazon agent`。已用隔离 PostgreSQL 副本验证产品数据迁移和单 SKU 包装数量修改。
 
 Listing 新增完整 HTML 的本地保存、预览与下载，按参考版式生成，保留当前与上一版；目前仍仅支持隔离示例文案。见 [Listing HTML 说明](docs/LISTING-HTML-2026-11-12.md)。
 
 PostgreSQL 试运行通过同一个原生聊天入口连接隔离数据库。使用指定试验数据库的 `AMAZON_P1_DATABASE_URL` 后运行 `./start-p0.ps1 -PostgresPilot`。进度与复验方式见 [PostgreSQL 合成闭环](docs/POSTGRES-PILOT-2026-11-24.md)。
 
 数据管理可查看迁移演练库中的实际产品、SKU 与项目来源。将只读连接串放入 `AMAZON_LEGACY_DATABASE_URL`，将对账通过的暂存 schema 名放入 `AMAZON_LEGACY_SCHEMA`，再启动。浏览器会默认打开只读产品目录，并提供示例 Listing 入口。见 [迁移与恢复演练](docs/LEGACY-DATA-REHEARSAL-2026-11-24.md)。
+
+SKU 包装数量修改使用独立演练模式。打开「数据管理」，在产品页为目标 SKU 生成命令，复制到原生聊天发送。聊天显示已提交的数据库收据，重新打开产品页即可核对。见 [启动和验收记录](docs/SKU-QUANTITY-REHEARSAL-2026-11-30.md)。
 
 ## 安装与启动
 
