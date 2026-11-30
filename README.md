@@ -10,7 +10,7 @@
 
 原项目位于 `E:/AI-Workspace/amazon agent`。已用隔离 PostgreSQL 副本验证产品数据迁移和单 SKU 包装数量修改。
 
-Listing 新增完整 HTML 的本地保存、预览与下载，按参考版式生成，保留当前与上一版；目前仍仅支持隔离示例文案。见 [Listing HTML 说明](docs/LISTING-HTML-2026-11-12.md)。
+在演练产品的 SKU 行点击「打开 Listing」，选择站点后可生成和编辑待审文案，预览 HTML，并将当前版和上一版保存在 PostgreSQL。示例文案仍可通过原有入口下载独立 HTML。见 [Listing 操作与验收](docs/DELIVERY.md#商品页-listing)。
 
 PostgreSQL 试运行通过同一个原生聊天入口连接隔离数据库。使用指定试验数据库的 `AMAZON_P1_DATABASE_URL` 后运行 `./start-p0.ps1 -PostgresPilot`。进度与复验方式见 [PostgreSQL 合成闭环](docs/POSTGRES-PILOT-2026-11-24.md)。
 

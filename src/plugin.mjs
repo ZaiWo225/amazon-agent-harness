@@ -9,6 +9,7 @@ import { quantityScopeResponse, registerQuantityChat } from './quantity-chat.mjs
 import { createKeywordLibrary, keywordLibraryHandler } from './keyword-library.mjs';
 import { listingContextHandler } from './listing-context.mjs';
 import { createListingGenerator, harnessListingCompletion, listingGenerationHandler } from './listing-generation.mjs';
+import { createProductListingStore, productListingsHandler } from './product-listings.mjs';
 
 export const name = 'amazon-p0-synthetic';
 export const inject = ['tools', 'webServer', 'connection', 'commands', 'systemPrompt', 'llm', 'agentDefaultModel'];
@@ -21,6 +22,8 @@ export async function apply(ctx) {
     await registerCommerceUI(ctx, pool);
     registerQuantityCommand(ctx, pool);
     registerQuantityChat(ctx, pool);
+    const listings = createProductListingStore(pool);
+    const generateListing = createListingGenerator(pool, harnessListingCompletion(ctx));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/keywords', methods: ['GET', 'POST'], requestBody: 'buffered',
       fetch: keywordLibraryHandler(createKeywordLibrary(pool)),
@@ -31,7 +34,12 @@ export async function apply(ctx) {
     }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/listing-generate', methods: ['POST'], requestBody: 'buffered',
-      fetch: listingGenerationHandler(createListingGenerator(pool, harnessListingCompletion(ctx))),
+      fetch: listingGenerationHandler(async (scope, options) =>
+        listings.recordCandidate(await generateListing(scope, options), options.signal)),
+    }));
+    ctx.effect(() => ctx.connection.fetch.register({
+      path: '/api/commerce/product-listings', methods: ['GET', 'POST'], requestBody: 'buffered',
+      fetch: productListingsHandler(listings),
     }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/quantity-scope', methods: ['GET'], requestBody: 'buffered',

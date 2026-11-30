@@ -15,6 +15,7 @@ import { attachmentHandler, openMigratedAttachments } from '../src/migrated-atta
 import { createKeywordLibrary } from '../src/keyword-library.mjs';
 import { listingContextHandler } from '../src/listing-context.mjs';
 import { createListingGenerator, harnessListingCompletion, listingGenerationHandler } from '../src/listing-generation.mjs';
+import { createProductListingStore } from '../src/product-listings.mjs';
 import { createQuantityFixture } from './fixtures/quantity-legacy.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
@@ -205,6 +206,40 @@ async function checkListingGeneration(pool) {
   const unbranded = await route(makeRequest({ workspace: 'w', product: 'p', sku: 's', country: 'UK', unbranded: true }));
   assert.equal(unbranded.status, 200);
   assert.equal((await unbranded.json()).unbranded, true);
+  await checkListingVersions(pool, draft);
+}
+
+async function checkListingVersions(pool, draft) {
+  const store = createProductListingStore(pool);
+  const { scope } = draft;
+  const first = await store.recordCandidate(draft);
+  const save = { action: 'save', generationId: first.generationId, expectedVersion: null, saveId: randomUUID(),
+    variant: { ...draft.document.variants[0], sku: 'OTHER', titlePart1: 'Example Brand First Title' } };
+  const wrongSite = { ...scope, country: 'DE' };
+  await assert.rejects(store.edit(wrongSite, save), /草稿已更新/);
+  await assert.rejects(store.edit({ ...scope, sku: 's' }, save), /找不到/);
+  const preview = await store.edit(scope, { ...save, action: 'preview',
+    variant: { ...save.variant, descriptionHtml: '<img src=x onerror=alert(1)>' } });
+  assert.ok(preview.html.includes('&lt;img src=x onerror=alert(1)&gt;'));
+  assert.equal((await store.read(scope)).current, null);
+  const [left, right] = await Promise.all([store.edit(scope, save), store.edit(scope, save)]);
+  assert.deepEqual(left, right);
+  assert.equal(left.document.variants[0].sku, 'TARGET');
+  assert.deepEqual(left.evidence, draft.evidence);
+  await assert.rejects(store.edit(scope, { ...save, variant: { ...save.variant, titlePart1: 'Example Brand Invalid Retry' } }), /保存标识/);
+  const second = await store.edit(scope, { ...save, saveId: randomUUID(), expectedVersion: left.version,
+    variant: { ...save.variant, titlePart1: 'Example Brand Second Title' } });
+  await assert.rejects(store.edit(scope, { ...save, saveId: randomUUID() }), /其他窗口/);
+  const next = await store.recordCandidate(draft);
+  const reopened = createProductListingStore(pool);
+  assert.deepEqual(await reopened.read(scope), { candidate: next, current: second, previous: left });
+  await assert.rejects(reopened.edit(scope, { ...save, generationId: next.generationId, saveId: randomUUID(),
+    expectedVersion: second.version }, { throwIfAborted() { throw new Error('cancel save'); } }), /cancel save/);
+  assert.deepEqual(await reopened.read(scope), { candidate: next, current: second, previous: left });
+  const third = await reopened.edit(scope, { ...save, generationId: next.generationId, saveId: randomUUID(),
+    expectedVersion: second.version });
+  assert.deepEqual(await reopened.read(scope), { candidate: null, current: third, previous: second });
+  assert.deepEqual(await reopened.read(wrongSite), { candidate: null, current: null, previous: null });
 }
 
 async function checkKeywords(pool) {

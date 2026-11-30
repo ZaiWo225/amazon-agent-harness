@@ -1,5 +1,6 @@
 import { ListingContextError, readListingContext } from './listing-context.mjs';
 import { QuantityError } from './quantity-archive.mjs';
+import { listingFieldLimits as limits } from './product-listings.mjs';
 
 const languages = { UK: 'English (UK)', DE: 'Deutsch', ES: 'Español', FR: 'Français', IT: 'Italiano' };
 const categoryOrder = ['core', 'long-tail', 'unclassified'];
@@ -49,15 +50,15 @@ function parseDraft(raw, context, keywords, brand) {
       !Array.isArray(result.pending) || result.pending.length > 20) {
     throw draftError('模型没有返回完整的五点和待确认项。');
   }
-  const title = readText(result.title, 75);
+  const title = readText(result.title, limits.titlePart1);
   if (brand && !title.startsWith(brand.value + ' ')) throw draftError('模型草稿标题与确认的品牌不符。');
   const facts = selectReferences(result.factIds, context.facts, 'id');
   if (!facts.length || (brand && !facts.some(fact => fact.id === brand.id))) {
     throw draftError('模型草稿缺少所用商品事实的引用。');
   }
   const selectedKeywords = selectReferences(result.keywordKeys, keywords, 'key');
-  const highlights = readText(result.highlights, 125, { optional: true });
-  const requestedTerms = words(readText(result.searchTerms, 250, { optional: true, bytes: true }));
+  const highlights = readText(result.highlights, limits.titlePart2, { optional: true });
+  const requestedTerms = words(readText(result.searchTerms, limits.searchTerms, { optional: true, bytes: true }));
   const allowedWords = new Set(selectedKeywords.flatMap(entry => words(entry.term)));
   if (requestedTerms.some(word => !allowedWords.has(word))) {
     throw draftError('模型草稿中的 Search Terms 包含未引用的词库用词。');
@@ -65,7 +66,7 @@ function parseDraft(raw, context, keywords, brand) {
   const titleWords = new Set(words(title + ' ' + highlights));
   const uniqueTerms = [...new Set(requestedTerms)]
     .filter(word => !titleWords.has(word) && !/^b0[a-z0-9]{8}$/u.test(word));
-  const searchTerms = readText(uniqueTerms.join(' '), 250, { optional: true, bytes: true });
+  const searchTerms = readText(uniqueTerms.join(' '), limits.searchTerms, { optional: true, bytes: true });
   return {
     document: {
       productName: context.productName,
@@ -75,8 +76,8 @@ function parseDraft(raw, context, keywords, brand) {
         sku: context.skuCode,
         titlePart1: title,
         titlePart2: highlights,
-        bullets: result.bullets.map(bullet => ({ text: readText(bullet, 255) })),
-        descriptionHtml: readText(result.description, 2000),
+        bullets: result.bullets.map(bullet => ({ text: readText(bullet, limits.bullet) })),
+        descriptionHtml: readText(result.description, limits.descriptionHtml),
         searchTerms,
       }],
     },

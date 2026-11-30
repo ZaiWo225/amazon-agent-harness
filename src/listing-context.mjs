@@ -15,7 +15,12 @@ const records = value => Array.isArray(value) ? value.filter(row => row && typeo
 const inScope = (row, code) => Array.isArray(row.sku_codes) &&
   (row.sku_codes.length === 0 || row.sku_codes.includes(code));
 
-async function readTarget(db, { workspace, product, sku }) {
+export async function readListingTarget(db, scope, { lock = false } = {}) {
+  const { workspace, product, sku, country } = scope;
+  if (![workspace, product, sku].every(id => typeof id === 'string' && id.trim() && id.length <= 200)
+    || !keywordCountries.includes(country)) {
+    throw new ListingContextError('项目、产品、SKU 或站点无效。', 400);
+  }
   const { rows: [target] } = await db.query(`
     SELECT p.name AS product_name, s.code AS sku_code, f.pack_quantity::int, f.source, f.revision
     FROM amazon_quantity.products p
@@ -26,7 +31,8 @@ async function readTarget(db, { workspace, product, sku }) {
       AND NOT EXISTS (SELECT 1 FROM amazon_quantity.management_trash t
         WHERE (t.kind = 'workspace' AND t.entity_id = w.id)
           OR (t.kind = 'product' AND t.entity_id = p.id)
-          OR (t.kind = 'sku' AND t.entity_id = s.id))`, [workspace, product, sku]);
+          OR (t.kind = 'sku' AND t.entity_id = s.id))
+    ${lock ? 'FOR UPDATE OF p, s' : ''}`, [workspace, product, sku]);
   if (!target) throw new ListingContextError('在指定项目和产品中找不到可用的 SKU。', 404);
   return target;
 }
@@ -80,13 +86,9 @@ function readArchiveFacts(archive, { sku }, target, reference) {
 
 export function readListingContext(pool, scope) {
   const { workspace, product, sku, country } = scope;
-  if (![workspace, product, sku].every(id => typeof id === 'string' && id.trim() && id.length <= 200)
-    || !keywordCountries.includes(country)) {
-    throw new ListingContextError('项目、产品、SKU 或站点无效。', 400);
-  }
   return transaction(pool, async db => {
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-    const target = await readTarget(db, scope);
+    const target = await readListingTarget(db, scope);
     const snapshot = await readProductArchive(db, 'amazon_quantity', workspace, product, { includeArtifactId: true });
     const [current] = snapshot.versions;
     if (current?.content === null) throw new ListingContextError('档案过大，无法读取写作资料。', 409);

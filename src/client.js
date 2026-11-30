@@ -222,6 +222,161 @@ window.__ModuleLoader__.load({
         } }, copied ? '已复制' : '复制聊天命令'),
         h('small', null, '把命令粘贴到聊天并发送。每个对话对应一个产品。'));
     }
+    async function listingRequest(path, body, signal) {
+      const response = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body), signal } : { signal });
+      if (response.ok) return response.json();
+      const error = await response.json().catch(() => null);
+      throw new Error(error?.error || '无法读取 Listing，请刷新登录后重试。');
+    }
+
+    function ListingEditor({ product, sku, country }) {
+      const scope = { workspace: product.workspace_id, product: product.id, sku: sku.id, country };
+      const query = '?' + new URLSearchParams(scope);
+      const path = '/api/commerce/product-listings' + query;
+      const [versions, setVersions] = React.useState(null);
+      const [context, setContext] = React.useState(null);
+      const [entry, setEntry] = React.useState(null);
+      const [variant, setVariant] = React.useState(null);
+      const [earlier, setEarlier] = React.useState(false);
+      const [unbranded, setUnbranded] = React.useState(false);
+      const [html, setHtml] = React.useState('');
+      const [busy, setBusy] = React.useState(true);
+      const [message, setMessage] = React.useState('');
+      const [error, setError] = React.useState('');
+      const lifetime = React.useRef(null);
+      const lastSave = React.useRef(null);
+
+      function select(value, previous = false) {
+        setEntry(value);
+        setVariant(value?.document.variants[0] ?? null);
+        setEarlier(previous);
+        setHtml('');
+      }
+      React.useEffect(() => {
+        const controller = new AbortController();
+        lifetime.current = controller.signal;
+        Promise.allSettled([listingRequest(path, null, controller.signal),
+          listingRequest('/api/commerce/listing-context' + query, null, controller.signal)]).then(([stored, facts]) => {
+          if (controller.signal.aborted) return;
+          if (stored.status === 'fulfilled') {
+            const state = stored.value;
+            setVersions(state);
+            select(state.candidate ?? state.current);
+          } else {
+            setError(stored.reason.message);
+            return;
+          }
+          if (facts.status === 'fulfilled') setContext(facts.value);
+          else setError(facts.reason.message);
+        }).finally(() => {
+          if (!controller.signal.aborted) setBusy(false);
+        });
+        return () => controller.abort();
+      }, [path]);
+
+      async function perform(action) {
+        const signal = lifetime.current;
+        setBusy(true);
+        setError('');
+        setMessage('');
+        try {
+          if (action === 'generate') {
+            const draft = await listingRequest('/api/commerce/listing-generate', { ...scope, unbranded }, signal);
+            if (signal.aborted) return;
+            setVersions({ ...versions, candidate: draft });
+            select(draft);
+            setMessage('已生成待审草稿。');
+          } else {
+            const payload = { action, generationId: entry.generationId, variant };
+            if (action === 'save') {
+              payload.expectedVersion = versions.current?.version ?? null;
+              const key = JSON.stringify(payload);
+              if (lastSave.current?.key !== key) lastSave.current = { key, id: crypto.randomUUID() };
+              payload.saveId = lastSave.current.id;
+            }
+            const result = await listingRequest(path, payload, signal);
+            if (signal.aborted) return;
+            if (action === 'preview') {
+              setHtml(result.html);
+            } else {
+              const previous = result.version === versions.current?.version ? versions.previous : versions.current;
+              const candidate = versions.candidate?.generationId === result.generationId ? null : versions.candidate;
+              setVersions({ current: result, previous, candidate });
+              select(result);
+              setMessage('Listing 已保存。');
+            }
+          }
+        } catch (failure) {
+          if (!signal.aborted) setError(failure.message);
+        } finally {
+          if (!signal.aborted) setBusy(false);
+        }
+      }
+      function update(key, value) {
+        setVariant({ ...variant, [key]: value });
+        setHtml('');
+        setMessage('');
+      }
+      function field(label, value, onChange, rows = 2) {
+        return h('label', { key: label, style: { display: 'grid', gap: 4 } }, label,
+          h('textarea', { value, rows, readOnly: earlier, disabled: busy,
+            onChange: event => onChange(event.target.value),
+            style: { width: '100%', boxSizing: 'border-box', border: '1px solid #d2ddd4', borderRadius: 6, padding: 8 } }));
+      }
+      const action = (label, onClick, disabled = false) => h('button',
+        { type: 'button', style: actionStyle, onClick, disabled: busy || disabled }, label);
+      const missingBrand = context?.pending.some(issue => issue.kind === 'brand');
+      const evidence = entry?.evidence;
+      return h('div', { style: { maxWidth: 760, display: 'grid', gap: 12 } },
+        missingBrand && h('label', null, h('input', { type: 'checkbox', checked: unbranded, disabled: busy,
+          onChange: event => setUnbranded(event.target.checked) }), '已确认无品牌，允许按无品牌写作'),
+        h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+          action('生成 Listing 草稿', () => perform('generate'), !context || (missingBrand && !unbranded)),
+          versions?.candidate && entry?.generationId !== versions.candidate.generationId &&
+            action('打开待审草稿', () => select(versions.candidate)),
+          versions?.current && entry?.version !== versions.current.version &&
+            action('打开当前版', () => select(versions.current)),
+          versions?.previous && !earlier && action('打开上一版', () => select(versions.previous, true))),
+        busy && h('p', { role: 'status' }, '正在处理 Listing…'),
+        error && h('p', { role: 'alert' }, error),
+        message && h('p', { role: 'status' }, message),
+        variant && h('div', { style: { display: 'grid', gap: 10 } },
+          h('h3', null, earlier ? '上一版 Listing' : entry.version ? '已保存 Listing' : '待审 Listing 草稿'),
+          field('主标题', variant.titlePart1, value => update('titlePart1', value)),
+          field('亮点段', variant.titlePart2, value => update('titlePart2', value)),
+          ...variant.bullets.map((bullet, index) => field('卖点 ' + (index + 1), bullet.text,
+            value => update('bullets', variant.bullets.map((item, i) => i === index ? { text: value } : item)))),
+          field('商品描述', variant.descriptionHtml, value => update('descriptionHtml', value), 6),
+          field('Search Terms', variant.searchTerms, value => update('searchTerms', value)),
+          h('div', { style: { display: 'flex', gap: 8 } },
+            action('预览 Listing', () => perform('preview')),
+            !earlier && action('保存 Listing', () => perform('save')))),
+        (entry?.pending ?? context?.pending)?.length > 0 && h('details', { open: true },
+          h('summary', null, '待确认项'),
+          h('ul', null, (entry?.pending ?? context.pending).map(({ text }, index) => h('li', { key: index }, text)))),
+        evidence && h('details', null, h('summary', null, '生成时引用的商品事实和关键词'),
+          h('ul', null,
+            ...evidence.facts.map(fact => h('li', { key: fact.id }, [fact.label, String(fact.value),
+              ...((fact.source.evidence ?? []).map(ref => [ref.filename ?? ref.assetId, ref.locator].filter(Boolean).join(' / '))),
+              fact.source.version && '档案 v' + fact.source.version, fact.source.revision && '数量修订 ' + fact.source.revision,
+            ].filter(Boolean).join(' · '))),
+            ...evidence.keywords.map(keyword => h('li', { key: 'keyword-' + keyword.key },
+              [keyword.term, keyword.source.label, keyword.source.locator ?? keyword.source.line].filter(Boolean).join(' · '))))),
+        html && h('iframe', { title: 'Listing 预览', sandbox: '', srcDoc: html,
+          style: { width: '100%', minHeight: 530, border: '1px solid #d2ddd4', borderRadius: 6 } }));
+    }
+
+    function ProductListingPanel({ product, sku }) {
+      const [country, setCountry] = React.useState('UK');
+      const section = React.useRef(null);
+      React.useEffect(() => { section.current?.scrollIntoView({ block: 'start' }); }, []);
+      return h('section', { ref: section }, h('h2', null, 'Listing · ' + sku.code),
+        h('label', null, 'Listing 站点 ', h('select', { value: country, onChange: event => setCountry(event.target.value) },
+          ['UK', 'DE', 'FR', 'IT', 'ES'].map(site => h('option', { key: site, value: site }, site)))),
+        h(ListingEditor, { key: country, product, sku, country }));
+    }
+
     function MigratedCatalog({ listing, offset, setOffset, onChat }) {
       const [selected, setSelected] = React.useState(null);
       const [detail, setDetail] = React.useState(null);
@@ -229,6 +384,7 @@ window.__ModuleLoader__.load({
       const [editingSku, setEditingSku] = React.useState(null);
       const [archiveOpen, setArchiveOpen] = React.useState(false);
       const [keywordsOpen, setKeywordsOpen] = React.useState(false);
+      const [listingSku, setListingSku] = React.useState(null);
       const [chatPending, setChatPending] = React.useState(false);
       const [chatError, setChatError] = React.useState('');
       React.useEffect(() => {
@@ -267,6 +423,7 @@ window.__ModuleLoader__.load({
             setEditingSku(null);
             setArchiveOpen(false);
             setKeywordsOpen(false);
+            setListingSku(null);
             setChatError('');
           } }, '返回产品列表'),
           h('h1', null, selected.name),
@@ -284,10 +441,12 @@ window.__ModuleLoader__.load({
               ['每包装数量', text('pack_quantity')], ['规格原文', text('attributes')],
               ...(listing.quantityEditing ? [['包装数量操作', row => h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
                 h('button', { type: 'button', style: actionStyle, disabled: chatPending, onClick: () => openQuantityChat(row) }, '在对话中修改数量'),
-                button('生成修改命令', () => setEditingSku(row)))]] : [])],
+                button('生成修改命令', () => setEditingSku(row)))],
+                ['Listing', row => button('打开 Listing', () => setListingSku(row))]] : [])],
             detail.skus, 'id'),
             chatError && h('p', { role: 'alert' }, chatError),
             editingSku && h(QuantityCommand, { key: editingSku.id, product: detail.product, sku: editingSku }),
+            listingSku && h(ProductListingPanel, { key: listingSku.id, product: detail.product, sku: listingSku }),
             h('h2', null, '项目来源'),
             catalogTable([['文件名', text('filename')], ['类型', text('mime_type')], ['字节数', text('size')],
               ...(detail.attachments ? [['原件', asset => h(AttachmentDownload, { asset, product: detail.product })]] : [])],
