@@ -4,6 +4,8 @@
 
 从 [项目介绍](docs/PROJECT-OVERVIEW.md) 了解项目目标、原版与迁移版功能、架构和技术选型、数据迁移、验收结果及本地运行方式。
 
+最终版服务于日常 Amazon 运营和上架前准备，覆盖竞品分析、关键词库、Listing 文案、广告架构，以及主图、副图和 A+ 图片内容规划与生图提示词。 [运营功能与验收目标](docs/PROJECT-OVERVIEW.md#1-最终版要完成的运营工作)
+
 这是 Amazon Agent 的独立迁移演练项目。DeepSeek Harness 提供原生聊天和插件入口。左侧「数据管理」提供产品资料和 Listing 文案入口。见 [界面接入与验证](docs/COMMERCE-UI-INTEGRATION-2026-11-12.md) 和 [数据管理规划](docs/DATA-MANAGEMENT-PLAN-2026-11-12.md)。
 
 原项目位于 `E:/AI-Workspace/amazon agent`。已用隔离 PostgreSQL 副本验证产品数据迁移和单 SKU 包装数量修改。
