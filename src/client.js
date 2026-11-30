@@ -222,12 +222,12 @@ window.__ModuleLoader__.load({
         } }, copied ? '已复制' : '复制聊天命令'),
         h('small', null, '把命令粘贴到聊天并发送。每个对话对应一个产品。'));
     }
-    async function listingRequest(path, body, signal) {
+    async function commerceRequest(path, body, signal) {
       const response = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body), signal } : { signal });
       if (response.ok) return response.json();
       const error = await response.json().catch(() => null);
-      throw new Error(error?.error || '无法读取 Listing，请刷新登录后重试。');
+      throw new Error(error?.error || '无法读取商品资料，请刷新登录后重试。');
     }
 
     function ListingEditor({ product, sku, country }) {
@@ -256,8 +256,8 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const controller = new AbortController();
         lifetime.current = controller.signal;
-        Promise.allSettled([listingRequest(path, null, controller.signal),
-          listingRequest('/api/commerce/listing-context' + query, null, controller.signal)]).then(([stored, facts]) => {
+        Promise.allSettled([commerceRequest(path, null, controller.signal),
+          commerceRequest('/api/commerce/listing-context' + query, null, controller.signal)]).then(([stored, facts]) => {
           if (controller.signal.aborted) return;
           if (stored.status === 'fulfilled') {
             const state = stored.value;
@@ -282,7 +282,7 @@ window.__ModuleLoader__.load({
         setMessage('');
         try {
           if (action === 'generate') {
-            const draft = await listingRequest('/api/commerce/listing-generate', { ...scope, unbranded }, signal);
+            const draft = await commerceRequest('/api/commerce/listing-generate', { ...scope, unbranded }, signal);
             if (signal.aborted) return;
             setVersions({ ...versions, candidate: draft });
             select(draft);
@@ -295,7 +295,7 @@ window.__ModuleLoader__.load({
               if (lastSave.current?.key !== key) lastSave.current = { key, id: crypto.randomUUID() };
               payload.saveId = lastSave.current.id;
             }
-            const result = await listingRequest(path, payload, signal);
+            const result = await commerceRequest(path, payload, signal);
             if (signal.aborted) return;
             if (action === 'preview') {
               setHtml(result.html);
@@ -367,14 +367,124 @@ window.__ModuleLoader__.load({
           style: { width: '100%', minHeight: 530, border: '1px solid #d2ddd4', borderRadius: 6 } }));
     }
 
-    function ProductListingPanel({ product, sku }) {
+    const newCompetitor = () => ({ id: crypto.randomUUID(), url: '', evidence: '', price: '', quantity: '' });
+    function CompetitorReport({ report, country }) {
+      const currency = country === 'UK' ? '£' : '€';
+      const labels = { advantage: '优势', weakness: '弱势', opportunity: '差异化机会' };
+      const sources = new Map(report.sources.map(source => [source.asin, source]));
+      const facts = new Map(report.facts.map(fact => [fact.id, fact]));
+      const link = asin => h('a', { href: sources.get(asin).url, target: '_blank', rel: 'noopener noreferrer' }, asin);
+      return h('div', null,
+        h('h3', null, '竞品对照'),
+        h('ul', null, report.competitors.map(item => {
+          const source = sources.get(item.asin);
+          return h('li', { key: item.asin }, link(item.asin), ' · ' + item.tier + ' · ' + item.positioning,
+            (source.price !== null || source.quantity !== null) && h('p', null, [
+              source.price !== null && '价格 ' + currency + source.price,
+              source.quantity && '每包 ' + source.quantity,
+              source.unitPrice !== null && '单件 ' + currency + source.unitPrice,
+            ].filter(Boolean).join(' · ')),
+            h('blockquote', null, item.quote), h('p', null, item.action),
+            h('details', null, h('summary', null, '查看录入证据'), h('p', { style: { whiteSpace: 'pre-wrap' } }, source.evidence)));
+        })),
+        h('h3', null, '优势、弱势与差异化机会'),
+        h('ul', null, report.findings.map((item, index) => h('li', { key: index },
+          h('strong', null, labels[item.kind] + ' · ' + item.dimension), ' · ', link(item.asin),
+          h('p', null, item.comparison), h('blockquote', null, item.quote),
+          item.factIds.length > 0 && h('p', null, '我方事实 · ' + item.factIds.map(id => {
+            const fact = facts.get(id);
+            const source = fact.source.version ? '档案 v' + fact.source.version : '数量修订 ' + fact.source.revision;
+            return fact.label + ' ' + String(fact.value) + '（' + source + '）';
+          }).join(' / ')), h('p', null, item.action)))),
+        report.gaps.length > 0 && h('details', { open: true }, h('summary', null, '待补证据'),
+          h('ul', null, report.gaps.map((gap, index) => h('li', { key: index }, gap)))));
+    }
+
+    function CompetitorEditor({ product, sku, country }) {
+      const query = '?' + new URLSearchParams({ workspace: product.workspace_id, product: product.id, sku: sku.id, country });
+      const path = '/api/commerce/competitor-analysis' + query;
+      const [sources, setSources] = React.useState(() => [newCompetitor()]);
+      const [report, setReport] = React.useState(null);
+      const [busy, setBusy] = React.useState(true);
+      const [loadingFailed, setLoadingFailed] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const [message, setMessage] = React.useState('');
+      const lifetime = React.useRef(null);
+      const lastRequest = React.useRef(null);
+      React.useEffect(() => {
+        const controller = new AbortController();
+        lifetime.current = controller.signal;
+        commerceRequest(path, null, controller.signal).then(({ report }) => {
+          if (controller.signal.aborted || !report) return;
+          setReport(report);
+          setSources(report.sources.map(source => ({ ...newCompetitor(), url: source.url, evidence: source.evidence,
+            price: source.price === null ? '' : String(source.price), quantity: source.quantity === null ? '' : String(source.quantity) })));
+        }).catch(failure => {
+          if (controller.signal.aborted) return;
+          setLoadingFailed(true);
+          setError(failure.message);
+        }).finally(() => {
+          if (!controller.signal.aborted) setBusy(false);
+        });
+        return () => controller.abort();
+      }, [path]);
+      async function generate(event) {
+        event.preventDefault();
+        const fields = sources.map(({ url, evidence, price, quantity }) => ({ url, evidence, price, quantity }));
+        const expectedVersion = report?.version ?? null;
+        const key = JSON.stringify([expectedVersion, fields]);
+        if (lastRequest.current?.key !== key) lastRequest.current = { key, id: crypto.randomUUID() };
+        setBusy(true);
+        setError('');
+        setMessage('');
+        const signal = lifetime.current;
+        try {
+          const result = await commerceRequest(path, { sources: fields, expectedVersion, operationId: lastRequest.current.id }, signal);
+          if (signal.aborted) return;
+          setReport(result.report);
+          setMessage('竞品分析已保存。');
+        } catch (failure) {
+          if (!signal.aborted) setError(failure.message);
+        } finally {
+          if (!signal.aborted) setBusy(false);
+        }
+      }
+      function field(row, key, label, options) {
+        return h('label', { style: { display: 'grid', gap: 4 } }, label,
+          h(key === 'evidence' ? 'textarea' : 'input', { ...options, value: row[key], disabled: busy,
+            onChange: event => setSources(list => list.map(source =>
+              source.id === row.id ? { ...source, [key]: event.target.value } : source)) }));
+      }
+      return h('div', { style: { maxWidth: 760, display: 'grid', gap: 12 } },
+        h('form', { onSubmit: generate, style: { display: 'grid', gap: 10 } },
+          sources.map((row, index) => h('fieldset', { key: row.id, disabled: busy, style: { display: 'grid', gap: 8 } },
+            h('legend', null, '竞品 ' + (index + 1)),
+            field(row, 'url', 'Amazon 竞品链接', { type: 'url', required: true, maxLength: 1000 }),
+            field(row, 'evidence', '页面证据摘录', { required: true, maxLength: 2800, rows: 4 }),
+            field(row, 'price', '页面价格（可选）', { inputMode: 'decimal' }),
+            field(row, 'quantity', '包装数量（可选）', { inputMode: 'numeric' }),
+            sources.length > 1 && h('button', { type: 'button', style: actionStyle,
+              onClick: () => setSources(list => list.filter(source => source.id !== row.id)) }, '移除此行'))),
+          h('div', { style: { display: 'flex', gap: 8 } },
+            h('button', { type: 'button', style: actionStyle, disabled: busy || sources.length >= 8,
+              onClick: () => setSources(list => [...list, newCompetitor()]) }, '添加竞品'),
+            h('button', { type: 'submit', disabled: busy || loadingFailed, style: actionStyle }, '生成并保存竞品分析'))),
+        busy && h('p', { role: 'status' }, '正在处理竞品分析…'),
+        error && h('p', { role: 'alert' }, error),
+        message && h('p', { role: 'status' }, message),
+        report && h(CompetitorReport, { report, country }));
+    }
+
+    function ProductWorkflowPanel({ product, sku, workflow }) {
       const [country, setCountry] = React.useState('UK');
       const section = React.useRef(null);
       React.useEffect(() => { section.current?.scrollIntoView({ block: 'start' }); }, []);
-      return h('section', { ref: section }, h('h2', null, 'Listing · ' + sku.code),
-        h('label', null, 'Listing 站点 ', h('select', { value: country, onChange: event => setCountry(event.target.value) },
+      const listing = workflow === 'listing';
+      const title = listing ? 'Listing' : '竞品分析';
+      return h('section', { ref: section }, h('h2', null, title + ' · ' + sku.code),
+        h('label', null, title + ' 站点 ', h('select', { value: country, onChange: event => setCountry(event.target.value) },
           ['UK', 'DE', 'FR', 'IT', 'ES'].map(site => h('option', { key: site, value: site }, site)))),
-        h(ListingEditor, { key: country, product, sku, country }));
+        h(listing ? ListingEditor : CompetitorEditor, { key: country, product, sku, country }));
     }
 
     function MigratedCatalog({ listing, offset, setOffset, onChat }) {
@@ -384,7 +494,7 @@ window.__ModuleLoader__.load({
       const [editingSku, setEditingSku] = React.useState(null);
       const [archiveOpen, setArchiveOpen] = React.useState(false);
       const [keywordsOpen, setKeywordsOpen] = React.useState(false);
-      const [listingSku, setListingSku] = React.useState(null);
+      const [workflow, setWorkflow] = React.useState(null);
       const [chatPending, setChatPending] = React.useState(false);
       const [chatError, setChatError] = React.useState('');
       React.useEffect(() => {
@@ -423,7 +533,7 @@ window.__ModuleLoader__.load({
             setEditingSku(null);
             setArchiveOpen(false);
             setKeywordsOpen(false);
-            setListingSku(null);
+            setWorkflow(null);
             setChatError('');
           } }, '返回产品列表'),
           h('h1', null, selected.name),
@@ -442,11 +552,14 @@ window.__ModuleLoader__.load({
               ...(listing.quantityEditing ? [['包装数量操作', row => h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
                 h('button', { type: 'button', style: actionStyle, disabled: chatPending, onClick: () => openQuantityChat(row) }, '在对话中修改数量'),
                 button('生成修改命令', () => setEditingSku(row)))],
-                ['Listing', row => button('打开 Listing', () => setListingSku(row))]] : [])],
+                ['运营', row => h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+                  button('打开 Listing', () => setWorkflow({ sku: row, name: 'listing' })),
+                  button('打开竞品分析', () => setWorkflow({ sku: row, name: 'competitors' })))]] : [])],
             detail.skus, 'id'),
             chatError && h('p', { role: 'alert' }, chatError),
             editingSku && h(QuantityCommand, { key: editingSku.id, product: detail.product, sku: editingSku }),
-            listingSku && h(ProductListingPanel, { key: listingSku.id, product: detail.product, sku: listingSku }),
+            workflow && h(ProductWorkflowPanel, { key: workflow.name + ':' + workflow.sku.id,
+              product: detail.product, sku: workflow.sku, workflow: workflow.name }),
             h('h2', null, '项目来源'),
             catalogTable([['文件名', text('filename')], ['类型', text('mime_type')], ['字节数', text('size')],
               ...(detail.attachments ? [['原件', asset => h(AttachmentDownload, { asset, product: detail.product })]] : [])],

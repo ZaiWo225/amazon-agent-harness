@@ -14,8 +14,10 @@ import { initialQuantityArchiveId } from '../src/quantity-archive.mjs';
 import { attachmentHandler, openMigratedAttachments } from '../src/migrated-attachments.mjs';
 import { createKeywordLibrary } from '../src/keyword-library.mjs';
 import { listingContextHandler } from '../src/listing-context.mjs';
-import { createListingGenerator, harnessListingCompletion, listingGenerationHandler } from '../src/listing-generation.mjs';
+import { createListingGenerator, listingGenerationHandler } from '../src/listing-generation.mjs';
+import { harnessTextCompletion } from '../src/harness-completion.mjs';
 import { createProductListingStore } from '../src/product-listings.mjs';
+import { createCompetitorAnalysis, competitorAnalysisHandler } from '../src/competitor-analysis.mjs';
 import { createQuantityFixture } from './fixtures/quantity-legacy.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
@@ -63,6 +65,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await checkKeywords(pool);
       await checkListingContext(pool);
       await checkListingGeneration(pool);
+      await checkCompetitorAnalysis(pool);
       await checkAttachmentDownload(pool, bundle, stagingSchema);
       const save = createQuantityService(pool);
       await assert.rejects(save('session', 'w2 p s 1 3'), /不属于/);
@@ -162,7 +165,7 @@ async function checkListingGeneration(pool) {
   };
   let result = output;
   const calls = [];
-  const complete = harnessListingCompletion({
+  const complete = harnessTextCompletion({
     agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model' }) },
     llm: {
       async prepareCall(config, signal) {
@@ -240,6 +243,54 @@ async function checkListingVersions(pool, draft) {
     expectedVersion: second.version });
   assert.deepEqual(await reopened.read(scope), { candidate: null, current: third, previous: second });
   assert.deepEqual(await reopened.read(wrongSite), { candidate: null, current: null, previous: null });
+}
+
+async function checkCompetitorAnalysis(pool) {
+  const quote = 'Plastic pot, box of four.';
+  let response = {
+    competitors: [{ asin: 'B0SYNTH001', tier: 'A（直接）', positioning: '同品类 4 件装', quote, action: '对照 Listing 的包装表达' }],
+    findings: [{ asin: 'B0SYNTH001', kind: 'advantage', dimension: '数量', comparison: '我方每包五件', quote,
+      factIds: ['sku.pack_quantity'], action: '在 Listing 和副图突出五件装' }],
+    gaps: ['我方价格待核实'],
+  };
+  let modelCalls = 0;
+  let modelInput;
+  const service = createCompetitorAnalysis(pool, async (_system, input) => {
+    modelInput = JSON.parse(input);
+    modelCalls++;
+    return { raw: JSON.stringify(response), model: { provider: 'test', name: 'analysis-test' } };
+  });
+  const route = competitorAnalysisHandler(service);
+  const scope = { workspace: 'w2', product: 'p2', sku: 's2', country: 'UK' };
+  const path = 'http://localhost/api/commerce/competitor-analysis?';
+  const call = (scope, body) => route(new Request(path + new URLSearchParams(scope),
+    body ? { method: 'POST', body: JSON.stringify(body) } : undefined));
+  const payload = { operationId: randomUUID(), expectedVersion: null, sources: [
+    { url: 'https://www.amazon.co.uk/dp/B0SYNTH001?ref=example', evidence: quote, price: '12.00', quantity: '4' },
+  ] };
+  const first = await call(scope, payload);
+  assert.equal(first.status, 200);
+  const { report } = await first.json();
+  assert.equal(report.competitors[0].tier, 'A');
+  assert.equal(report.sources[0].unitPrice, 3);
+  assert.equal(report.sources[0].url, 'https://www.amazon.co.uk/dp/B0SYNTH001');
+  assert.equal(report.findings[0].quote, quote);
+  assert.equal(report.facts.find(fact => fact.id === report.findings[0].factIds[0]).value, 5);
+  assert.equal(modelInput.sources[0].unitPrice, 3);
+  assert.ok(!JSON.stringify(modelInput).includes('specification.txt'));
+  assert.deepEqual((await (await call(scope, payload)).json()).report, report);
+  assert.equal(modelCalls, 1);
+  assert.equal((await call({ ...scope, country: 'DE' }, payload)).status, 400);
+  assert.equal((await call({ ...scope, workspace: 'w' }, payload)).status, 404);
+  assert.equal((await call(scope, { ...payload, operationId: randomUUID() })).status, 409);
+  assert.equal((await call(scope, { ...payload, sources: [{ ...payload.sources[0], evidence: 'Different evidence' }] })).status, 409);
+  const update = { ...payload, expectedVersion: report.version, operationId: randomUUID() };
+  response = { ...response, findings: [{ ...response.findings[0], quote: 'Unobserved evidence' }] };
+  assert.equal((await call(scope, update)).status, 502);
+  response = { ...response, findings: [{ ...response.findings[0], quote, factIds: ['other.sku'] }] };
+  assert.equal((await call(scope, update)).status, 502);
+  assert.deepEqual((await (await call(scope)).json()).report, report);
+  assert.equal((await (await call({ ...scope, country: 'DE' })).json()).report, null);
 }
 
 async function checkKeywords(pool) {

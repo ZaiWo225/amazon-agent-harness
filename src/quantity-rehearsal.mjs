@@ -10,6 +10,7 @@ const chatMigration = new URL('../sql/003-quantity-chat.sql', import.meta.url);
 const archiveMigration = new URL('../sql/004-quantity-archive.sql', import.meta.url);
 const keywordMigration = new URL('../sql/005-keyword-library.sql', import.meta.url);
 const listingMigration = new URL('../sql/006-product-listings.sql', import.meta.url);
+const competitorMigration = new URL('../sql/007-competitor-analysis.sql', import.meta.url);
 const tables = ['workspaces', 'products', 'skus', 'agent_facts', 'management_trash', 'assets',
   'artifacts', 'tasks', 'artifact_versions', 'archive_edit_receipts'];
 const identifier = '[a-zA-Z0-9_-]{1,80}';
@@ -29,7 +30,7 @@ export function parseQuantityCommand(raw) {
 export async function initializeQuantityRehearsal(pool, sourceSchema) {
   if (!/^amazon_stage_[a-f0-9]{24}$/.test(sourceSchema ?? '')) throw new Error('Invalid migration stage');
   const migrations = await Promise.all(
-    [chatMigration, archiveMigration, keywordMigration, listingMigration].map(file => readFile(file, 'utf8')));
+    [chatMigration, archiveMigration, keywordMigration, listingMigration, competitorMigration].map(file => readFile(file, 'utf8')));
   const ddl = await readFile(migration, 'utf8');
   return transaction(pool, async db => {
     const { rows: [database] } = await db.query('SELECT current_database() AS name');

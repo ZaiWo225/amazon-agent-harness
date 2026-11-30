@@ -8,7 +8,9 @@ import { initializeQuantityRehearsal, registerQuantityCommand } from './quantity
 import { quantityScopeResponse, registerQuantityChat } from './quantity-chat.mjs';
 import { createKeywordLibrary, keywordLibraryHandler } from './keyword-library.mjs';
 import { listingContextHandler } from './listing-context.mjs';
-import { createListingGenerator, harnessListingCompletion, listingGenerationHandler } from './listing-generation.mjs';
+import { createListingGenerator, listingGenerationHandler } from './listing-generation.mjs';
+import { harnessTextCompletion } from './harness-completion.mjs';
+import { competitorAnalysisHandler, createCompetitorAnalysis } from './competitor-analysis.mjs';
 import { createProductListingStore, productListingsHandler } from './product-listings.mjs';
 
 export const name = 'amazon-p0-synthetic';
@@ -23,7 +25,12 @@ export async function apply(ctx) {
     registerQuantityCommand(ctx, pool);
     registerQuantityChat(ctx, pool);
     const listings = createProductListingStore(pool);
-    const generateListing = createListingGenerator(pool, harnessListingCompletion(ctx));
+    const complete = harnessTextCompletion(ctx);
+    const generateListing = createListingGenerator(pool, complete);
+    ctx.effect(() => ctx.connection.fetch.register({
+      path: '/api/commerce/competitor-analysis', methods: ['GET', 'POST'], requestBody: 'buffered',
+      fetch: competitorAnalysisHandler(createCompetitorAnalysis(pool, harnessTextCompletion(ctx, { maxTokens: 10_000 }))),
+    }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/keywords', methods: ['GET', 'POST'], requestBody: 'buffered',
       fetch: keywordLibraryHandler(createKeywordLibrary(pool)),
