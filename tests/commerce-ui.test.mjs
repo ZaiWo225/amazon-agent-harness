@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { commerceResponse, registerCommerceUI, DATA_PATH } from '../src/commerce-ui.mjs';
 
-test('native module pairs a sidebar entry with a main panel and preserves return-to-chat action', () => {
+test('native panel pairs navigation and opens a workspace chat only after the target SKU is bound', async () => {
   let plugin;
   const states = [0, { enabled: false }, false];
   const React = { createElement: (type, props, ...children) => ({ type, props, children }),
@@ -17,15 +17,33 @@ test('native module pairs a sidebar entry with a main panel and preserves return
   const registrations = [];
   const notices = [];
   let onCommand;
+  let commandResult = { ok: true, value: { result: { kind: 'success' } } };
   let selected = 'amazon-data';
+  const navigation = [];
+  const { signal } = new AbortController();
   const scope = { get: () => ({ input: { for: active => {
     assert.equal(active, scope);
     return { notify: (level, message) => notices.push([level, message]) };
   } } }) };
   plugin.apply({
     slots: { inject: (_name, callback) => callback(), register: (entry, component) => { registrations.push({ entry, component }); } },
-    layout: { selectPanel: id => { selected = id; } }, effect: () => {},
-    get: () => ({ scope: sessionId => sessionId === 'editing-session' ? scope : undefined }),
+    layout: { selectPanel: id => { selected = id; }, beginNavigation: () => signal }, effect: () => {},
+    get: name => ({
+      sessions: {
+        scope: sessionId => sessionId === 'editing-session' ? scope : undefined,
+        create: ({ workspaceId }) => { navigation.push(workspaceId); return 'created-session'; },
+      },
+      workspaces: { initializeDefault: input => {
+        assert.equal(input, signal);
+        return { workspaceId: 'harness-workspace' };
+      } },
+      remote: { commands: { execute: (id, command, _attachments, input) => {
+        assert.equal(input, signal);
+        navigation.push([id, command]);
+        return commandResult;
+      } } },
+      uiWorkspace: { openSession: id => navigation.push(id) },
+    })[name],
     on: (event, handler) => {
       assert.equal(event, 'command/executed');
       onCommand = handler;
@@ -48,6 +66,13 @@ test('native module pairs a sidebar entry with a main panel and preserves return
   onCommand('editing-session', 'pack-quantity', { kind: 'success', text: 'saved' });
   onCommand('editing-session', 'pack-quantity', { kind: 'error', text: 'stale' });
   assert.deepEqual(notices, [['info', 'saved'], ['error', 'stale']]);
+  const open = () => props.onChat({ workspace_id: 'project', id: 'product' }, { id: 'sku' });
+  await open();
+  assert.deepEqual(navigation, ['harness-workspace', ['created-session', '/quantity-sku project product sku'], 'created-session']);
+  commandResult = { ok: true, value: { result: { kind: 'error', text: 'scope conflict' } } };
+  navigation.length = 0;
+  await assert.rejects(open(), /scope conflict/);
+  assert.deepEqual(navigation, ['harness-workspace', ['created-session', '/quantity-sku project product sku']]);
 });
 
 test('demo asset has a static restricted route, explicit sample notice and valid script; disposal unregisters it', async () => {

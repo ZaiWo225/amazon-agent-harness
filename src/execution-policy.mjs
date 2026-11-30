@@ -1,10 +1,11 @@
 import { performance } from 'node:perf_hooks';
+import { quantityChatTools } from './quantity-chat.mjs';
 
 export const name = 'amazon-execution-policy';
 export const inject = ['tools', 'llm', 'sessions', 'agents'];
 
 export function apply(ctx) {
-  const tools = process.env.AMAZON_QUANTITY_DATABASE_URL ? [] : process.env.AMAZON_P1_DATABASE_URL
+  const tools = process.env.AMAZON_QUANTITY_DATABASE_URL ? quantityChatTools : process.env.AMAZON_P1_DATABASE_URL
     ? ['amazon_p1_read', 'amazon_p1_update_quantity']
     : ['amazon_p0_read', 'amazon_p0_update'];
   installExecutionPolicy(ctx, tools);

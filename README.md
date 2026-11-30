@@ -10,7 +10,7 @@ PostgreSQL 试运行通过同一个原生聊天入口连接隔离数据库。使
 
 数据管理可查看迁移演练库中的实际产品、SKU 与项目来源。将只读连接串放入 `AMAZON_LEGACY_DATABASE_URL`，将对账通过的暂存 schema 名放入 `AMAZON_LEGACY_SCHEMA`，再启动。浏览器会默认打开只读产品目录，并提供示例 Listing 入口。见 [迁移与恢复演练](docs/LEGACY-DATA-REHEARSAL-2026-11-24.md)。
 
-SKU 包装数量修改使用独立演练模式。打开「数据管理」，在产品页为目标 SKU 生成命令，复制到原生聊天发送。聊天显示已提交的数据库收据，重新打开产品页即可核对。见 [启动和验收记录](docs/SKU-QUANTITY-REHEARSAL-2026-11-30.md)。
+SKU 包装数量修改使用独立演练模式。打开「数据管理」，在产品页点击目标 SKU 的「在对话中修改数量」，对当前 SKU 查询或指定新数量。聊天显示 PostgreSQL 收据，重新打开产品页即可核对。产品页也提供 `/pack-quantity` 命令入口。见 [启动和验收记录](docs/SKU-QUANTITY-REHEARSAL-2026-11-30.md)。
 
 ## 安装与启动
 

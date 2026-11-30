@@ -4,14 +4,16 @@ import { transaction } from './postgres-products.mjs';
 
 export const quantitySchema = 'amazon_quantity';
 const migration = new URL('../sql/002-quantity-rehearsal.sql', import.meta.url);
+const chatMigration = new URL('../sql/003-quantity-chat.sql', import.meta.url);
 const tables = ['workspaces', 'products', 'skus', 'agent_facts', 'management_trash', 'assets',
   'artifacts', 'tasks', 'artifact_versions', 'archive_edit_receipts'];
 const identifier = '[a-zA-Z0-9_-]{1,80}';
+const scopePattern = new RegExp(`^${identifier} +${identifier} +${identifier}$`);
 const commandPattern = new RegExp(
   `^(${identifier}) +(${identifier}) +(${identifier}) +(0|[1-9][0-9]{0,18}) +([1-9][0-9]{0,3})$`);
 const archiveFormat = 'product-intake/v1';
 
-class QuantityError extends Error {}
+export class QuantityError extends Error {}
 
 export function parseQuantityCommand(raw) {
   const match = commandPattern.exec(raw.trim());
@@ -24,7 +26,7 @@ export function parseQuantityCommand(raw) {
 
 export async function initializeQuantityRehearsal(pool, sourceSchema) {
   if (!/^amazon_stage_[a-f0-9]{24}$/.test(sourceSchema ?? '')) throw new Error('Invalid migration stage');
-  const ddl = await readFile(migration, 'utf8');
+  const [ddl, chatDdl] = await Promise.all([readFile(migration, 'utf8'), readFile(chatMigration, 'utf8')]);
   return transaction(pool, async db => {
     const { rows: [database] } = await db.query('SELECT current_database() AS name');
     if (!/^amazon_quantity_(rehearsal|test)(_[a-z0-9]+)?$/.test(database.name)) {
@@ -37,6 +39,7 @@ export async function initializeQuantityRehearsal(pool, sourceSchema) {
     if (existing.schema) {
       const { rows: [origin] } = await db.query('SELECT sha256 FROM amazon_quantity.import_source');
       if (origin?.sha256 !== source.sha256) throw new Error('Existing rehearsal uses another snapshot.');
+      await db.query(chatDdl);
       return;
     }
     await db.query('CREATE SCHEMA amazon_quantity');
@@ -50,6 +53,7 @@ export async function initializeQuantityRehearsal(pool, sourceSchema) {
         FROM amazon_quantity.${table}`, [`amazon_quantity.${table}`]);
     }
     await db.query(ddl);
+    await db.query(chatDdl);
     await db.query('CREATE TABLE amazon_quantity.import_source (sha256 text PRIMARY KEY)');
     await db.query('INSERT INTO amazon_quantity.import_source VALUES ($1)', [source.sha256]);
   });
@@ -66,6 +70,46 @@ async function findTarget(db, { workspaceId, productId, skuId }) {
     FOR UPDATE OF p, s`, [workspaceId, productId, skuId]);
   if (!target) throw new QuantityError('SKU 不属于此项目和产品，或已移入回收站。');
   return target;
+}
+
+async function selectedSku(db, sessionId) {
+  const { rows: [selected] } = await db.query(
+    'SELECT sku_id FROM amazon_quantity.session_sku_scope WHERE session_id = $1', [sessionId]);
+  return selected?.sku_id;
+}
+
+async function selectSku(pool, sessionId, rawInput, signal) {
+  const input = rawInput.trim();
+  if (!scopePattern.test(input)) throw new QuantityError('请在产品页选择要操作的 SKU。');
+  const [workspaceId, productId, skuId] = input.split(/ +/);
+  return transaction(pool, async db => {
+    signal?.throwIfAborted();
+    const { code } = await findTarget(db, { workspaceId, productId, skuId });
+    await bindSession(db, sessionId, { workspaceId, productId });
+    await db.query(`INSERT INTO amazon_quantity.session_sku_scope VALUES ($1,$2)
+      ON CONFLICT (session_id) DO NOTHING`, [sessionId, skuId]);
+    if (await selectedSku(db, sessionId) !== skuId) {
+      throw new QuantityError('此对话已绑定另一个 SKU，请从产品页重新进入对话。');
+    }
+    signal?.throwIfAborted();
+    return code;
+  });
+}
+
+export async function readChatQuantity(pool, sessionId) {
+  const { rows: [row] } = await pool.query(`
+    SELECT b.workspace_id AS "workspaceId", b.product_id AS "productId", s.id AS "skuId",
+      f.pack_quantity::int AS quantity, COALESCE(f.revision,0) AS revision
+    FROM amazon_quantity.session_sku_scope ss
+    JOIN amazon_quantity.session_scope b USING (session_id)
+    JOIN amazon_quantity.products p ON p.id = b.product_id AND p.workspace_id = b.workspace_id
+    JOIN amazon_quantity.skus s ON s.id = ss.sku_id AND s.product_id = p.id
+    LEFT JOIN amazon_quantity.agent_facts f ON f.sku_id = s.id
+    WHERE ss.session_id = $1 AND NOT EXISTS (SELECT 1 FROM amazon_quantity.management_trash t
+      WHERE (t.kind = 'workspace' AND t.entity_id = b.workspace_id)
+        OR (t.kind = 'product' AND t.entity_id = p.id) OR (t.kind = 'sku' AND t.entity_id = s.id))`, [sessionId]);
+  if (!row) throw new QuantityError('请在产品页为目标 SKU 点击「在对话中修改数量」。');
+  return row;
 }
 
 async function bindSession(db, sessionId, { workspaceId, productId }) {
@@ -140,13 +184,15 @@ export function createQuantityService(pool) {
       signal?.throwIfAborted();
       const target = await findTarget(db, request);
       await bindSession(db, sessionId, request);
+      const boundSku = await selectedSku(db, sessionId);
+      if (boundSku && boundSku !== skuId) throw new QuantityError('目标与此对话绑定的 SKU 不一致。');
       const { rows: [prior] } = await db.query(`
         SELECT result FROM amazon_quantity.quantity_receipts WHERE operation_id = $1 AND session_id = $2`,
       [operationId, sessionId]);
       if (prior) return { ...prior.result, replay: true };
       const { rows: [current] } = await db.query(`
         SELECT pack_quantity, revision FROM amazon_quantity.agent_facts WHERE sku_id = $1 FOR UPDATE`, [skuId]);
-      if ((current?.revision ?? '0') !== revision) throw new QuantityError('数量修订已变化，请重新打开产品页并复制新命令。');
+      if ((current?.revision ?? '0') !== revision) throw new QuantityError('数量修订已变化，请重新读取当前数量后再试。');
       const archive = await findArchive(db, request);
       const { rows: [embedded] } = await db.query(`
         SELECT sku->>'pack_quantity' AS quantity
@@ -182,8 +228,27 @@ export function createQuantityService(pool) {
   };
 }
 
+export function formatQuantityReceipt(result, includeSku = true) {
+  const label = result.replay ? '已找回原保存收据' : result.changed || result.archiveChanged ? '已保存' : '数量和档案均一致';
+  const sku = includeSku ? ` · ${result.skuCode}` : '';
+  return `${label}${sku} · 每包装数量 ${result.before ?? '未填写'} → ${result.quantity} · 修订 ${result.revision} · 档案 v${result.version}`;
+}
+
 export function registerQuantityCommand(ctx, pool) {
   const save = createQuantityService(pool);
+  ctx.commands.register({
+    name: 'quantity-sku',
+    description: '为当前对话选择演练 SKU',
+    input: { hint: '从产品页选择 SKU' },
+    async handler({ rawInput, agent, signal }) {
+      try {
+        const code = await selectSku(pool, agent.session.id, rawInput, signal);
+        return { kind: 'success', text: `当前 SKU · ${code}` };
+      } catch (error) {
+        return { kind: 'error', text: error instanceof QuantityError ? error.message : '无法选择 SKU，请重试。' };
+      }
+    },
+  });
   ctx.commands.register({
     name: 'pack-quantity',
     description: '保存演练库 SKU 的每包装数量',
@@ -191,8 +256,7 @@ export function registerQuantityCommand(ctx, pool) {
     async handler({ rawInput, agent, signal }) {
       try {
         const result = await save(agent.session.id, rawInput, signal);
-        const label = result.replay ? '已找回原保存收据' : result.changed || result.archiveChanged ? '已保存' : '数量和档案均一致';
-        return { kind: 'success', text: `${label} · ${result.skuCode} · 每包装数量 ${result.before ?? '未填写'} → ${result.quantity} · 修订 ${result.revision} · 档案 v${result.version}` };
+        return { kind: 'success', text: formatQuantityReceipt(result) };
       } catch (error) {
         const text = error instanceof QuantityError ? error.message
           : '本次保存未收到确认。请在同一对话重发原命令，核对是否已有收据。';

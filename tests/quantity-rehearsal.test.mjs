@@ -8,10 +8,27 @@ import { test } from 'node:test';
 import { exportLegacy, importLegacy } from '../scripts/legacy-data.mjs';
 import { createMigratedCatalog } from '../src/migrated-catalog.mjs';
 import { openPostgres } from '../src/postgres-products.mjs';
-import { createQuantityService, initializeQuantityRehearsal, parseQuantityCommand, quantitySchema } from '../src/quantity-rehearsal.mjs';
+import { createQuantityService, initializeQuantityRehearsal, parseQuantityCommand, quantitySchema,
+  registerQuantityCommand } from '../src/quantity-rehearsal.mjs';
+import { quantityChatTools, registerQuantityChat, requestedQuantity } from '../src/quantity-chat.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
 const dbUrl = process.env.AMAZON_P1_TEST_DATABASE_URL;
+const message = (text, kind = 'user') => ({ source: { kind }, content: [{ type: 'text', text }] });
+
+test('chat authorization requires a single unambiguous human instruction for the current SKU', () => {
+  assert.equal(requestedQuantity(message('把这个 SKU 的每包装数量改成 4')), 4);
+  assert.equal(requestedQuantity(message('请将当前 SKU 的每包数量设为４件！')), 4);
+  for (const text of ['这个 SKU 的每包装数量是多少？', '能把这个 SKU 的每包装数量改成 4 吗？',
+    '不要把这个 SKU 的每包装数量改成 4', '把这个 SKU 的每包装数量改成 4，再改另一个 SKU',
+    '“把这个 SKU 的每包装数量改成 4”', '把这个 SKU 的每包装数量改成 1001']) {
+    assert.equal(requestedQuantity(message(text)), undefined, text);
+  }
+  assert.equal(requestedQuantity(message('把这个 SKU 的每包装数量改成 4', 'runtime-context')), undefined);
+  const attachment = message('把这个 SKU 的每包装数量改成 4');
+  attachment.content.push({ type: 'image' });
+  assert.equal(requestedQuantity(attachment), undefined);
+});
 
 test('quantity command accepts only a scoped target, revision and integer quantity', () => {
   assert.deepEqual(parseQuantityCommand(' w p s 0 3 '), {
@@ -106,6 +123,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       assert.deepEqual(await createQuantityService(pool)('session', 'w p s 1 3'), { ...saved, replay: true });
       assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM amazon_quantity.quantity_receipts')).rows[0].n, 2);
       assert.equal((await importLegacy(pool, bundle)).replay, true);
+      await checkChat(pool);
     } finally {
       if (pool) await pool.end();
       try {
@@ -116,3 +134,50 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       }
     }
   });
+
+async function checkChat(pool) {
+  const commands = new Map();
+  const tools = new Map();
+  const hooks = new Map();
+  const ctx = {
+    effect() {},
+    on: (name, handler) => hooks.set(name, handler),
+    commands: { register: command => commands.set(command.name, command.handler) },
+    tools: { register: tool => tools.set(tool.name, tool) },
+  };
+  registerQuantityCommand(ctx, pool);
+  registerQuantityChat(ctx, pool);
+  const session = { id: 'chat' };
+  const execution = { agent: { session }, signal: new AbortController().signal };
+  const select = rawInput => commands.get('quantity-sku')({ ...execution, rawInput });
+  const read = () => tools.get(quantityChatTools[0]).execute({}, execution);
+  const save = (quantity, expectedRevision = '2') => tools.get(quantityChatTools[1]).execute({ quantity, expectedRevision }, execution);
+  const event = (type, data) => hooks.get('session/event')(session, { type, data });
+  assert.equal((await select('w2 p s')).kind, 'error');
+  assert.equal((await select('w p s')).kind, 'success');
+  assert.equal((await select('w p other')).kind, 'error');
+  await assert.rejects(createQuantityService(pool)('chat', 'w p other 4 10'), /绑定的 SKU/);
+  event('turn/start');
+  event('user/message', message('这个 SKU 的每包装数量是多少？'));
+  assert.deepEqual(JSON.parse(await read()), { quantity: 3, revision: '2' });
+  await assert.rejects(save(4), /没有明确授权/);
+  event('turn/end');
+  event('turn/start');
+  event('user/message', message('把这个 SKU 的每包装数量改成 4'));
+  event('user/message', message('不要修改'));
+  await assert.rejects(save(4), /没有明确授权/);
+  event('turn/end');
+  event('turn/start');
+  event('user/message', message('把这个 SKU 的每包装数量改成 4'));
+  await assert.rejects(save(4), /本轮读取/);
+  await read();
+  await assert.rejects(save(4, '1'), /本轮读取/);
+  await assert.rejects(save(5), /没有明确授权/);
+  assert.match(await save(4), /已保存.*3 → 4.*档案 v5/);
+  assert.match(await save(4), /已找回原保存收据/);
+  event('turn/end');
+  await assert.rejects(save(4), /没有明确授权/);
+  const result = await createMigratedCatalog(pool, quantitySchema).detail('w', 'p');
+  assert.deepEqual(result.skus.map(sku => [sku.id, sku.pack_quantity]), [['s', '4'], ['other', '9']]);
+  assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM amazon_quantity.quantity_receipts')).rows[0].n, 3);
+}

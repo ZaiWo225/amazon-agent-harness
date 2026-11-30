@@ -46,11 +46,13 @@ window.__ModuleLoader__.load({
         } }, copied ? '已复制' : '复制聊天命令'),
         h('small', null, '把命令粘贴到聊天并发送。每个对话对应一个产品。'));
     }
-    function MigratedCatalog({ listing, offset, setOffset }) {
+    function MigratedCatalog({ listing, offset, setOffset, onChat }) {
       const [selected, setSelected] = React.useState(null);
       const [detail, setDetail] = React.useState(null);
       const [failure, setFailure] = React.useState('');
       const [editingSku, setEditingSku] = React.useState(null);
+      const [chatPending, setChatPending] = React.useState(false);
+      const [chatError, setChatError] = React.useState('');
       React.useEffect(() => {
         if (!selected) return;
         const controller = new AbortController();
@@ -66,10 +68,21 @@ window.__ModuleLoader__.load({
       }, [selected]);
       const button = (text, action, key) => h('button', { key, type: 'button', style: actionStyle, onClick: action }, text);
       const text = key => row => row[key] ?? '—';
+      async function openQuantityChat(sku) {
+        setChatPending(true);
+        setChatError('');
+        try {
+          await onChat(detail.product, sku);
+        } catch (error) {
+          setChatError(error.message);
+        } finally {
+          setChatPending(false);
+        }
+      }
       let content;
       if (selected) {
         content = h(React.Fragment, null,
-          button('返回产品列表', () => { setSelected(null); setDetail(null); setFailure(''); setEditingSku(null); }),
+          button('返回产品列表', () => { setSelected(null); setDetail(null); setFailure(''); setEditingSku(null); setChatError(''); }),
           h('h1', null, selected.name),
           failure ? h('p', { role: 'alert' }, failure) : detail ? h(React.Fragment, null,
             h('p', null, [detail.product.workspace_name, detail.product.brand, detail.product.market].filter(Boolean).join(' · ')),
@@ -77,8 +90,11 @@ window.__ModuleLoader__.load({
             h('h2', null, 'SKU'),
             catalogTable([['编码', text('code')], ['名称', text('name')],
               ['每包装数量', text('pack_quantity')], ['规格原文', text('attributes')],
-              ...(listing.quantityEditing ? [['包装数量操作', row => button('生成修改命令', () => setEditingSku(row))]] : [])],
+              ...(listing.quantityEditing ? [['包装数量操作', row => h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+                h('button', { type: 'button', style: actionStyle, disabled: chatPending, onClick: () => openQuantityChat(row) }, '在对话中修改数量'),
+                button('生成修改命令', () => setEditingSku(row)))]] : [])],
             detail.skus, 'id'),
+            chatError && h('p', { role: 'alert' }, chatError),
             editingSku && h(QuantityCommand, { key: editingSku.id, product: detail.product, sku: editingSku }),
             h('h2', null, '项目来源'),
             catalogTable([['文件名', text('filename')], ['类型', text('mime_type')], ['字节数', text('size')]], detail.sources, 'id'),
@@ -96,7 +112,7 @@ window.__ModuleLoader__.load({
       }
       return h('div', { style: { padding: '12px 24px 28px', overflow: 'auto', minHeight: 0 } }, content);
     }
-    function DataPanel({ onBack }) {
+    function DataPanel({ onBack, onChat }) {
       const [offset, setOffset] = React.useState(0);
       const [catalog, setCatalog] = React.useState(null);
       const [showDemo, setShowDemo] = React.useState(false);
@@ -124,13 +140,28 @@ window.__ModuleLoader__.load({
             showDemo ? '查看迁移产品' : '查看示例文案'),
           h('button', { type: 'button', onClick: onBack, style: actionStyle }, '返回对话')),
         demo ? h('iframe', { title: '电商数据管理', src: '/commerce/data', sandbox: 'allow-scripts allow-forms allow-downloads', style: { border: 0, width: '100%', flex: '1 1 0', minHeight: 0 } })
-          : catalog?.enabled ? h(MigratedCatalog, { listing: catalog.listing, offset, setOffset })
+          : catalog?.enabled ? h(MigratedCatalog, { listing: catalog.listing, offset, setOffset, onChat })
             : h('p', { role: catalog?.error ? 'alert' : 'status', style: { padding: '16px 24px' } },
               catalog?.error ?? '正在检查数据连接…'));
     }
     return {
-      inject: ['slots', 'layout', 'sessions'],
+      inject: ['slots', 'layout', 'sessions', 'workspaces', 'uiWorkspace', 'remote.commands'],
       apply(ctx) {
+        async function openQuantityChat(product, sku) {
+          const signal = ctx.layout.beginNavigation();
+          const workspace = await ctx.get('workspaces').initializeDefault(signal);
+          if (signal.aborted) return;
+          if (!workspace) throw new Error('请先在 Harness 中初始化默认工作区。');
+          const sessionId = await ctx.get('sessions').create({ workspaceId: workspace.workspaceId });
+          if (signal.aborted) return;
+          const command = ['/quantity-sku', product.workspace_id, product.id, sku.id].join(' ');
+          const response = await ctx.get('remote').commands.execute(sessionId, command, [], signal);
+          if (signal.aborted) return;
+          const result = response.ok && response.value?.result;
+          if (!result) throw new Error('无法打开 SKU 对话，请重试。');
+          if (result.kind === 'error') throw new Error(result.text);
+          ctx.get('uiWorkspace').openSession(sessionId);
+        }
         ctx.on('command/executed', (sessionId, name, result) => {
           if (name !== 'pack-quantity' || !result.text) return;
           const scope = ctx.get('sessions').scope(sessionId);
@@ -177,7 +208,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name' }, Brand));
         ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, Mark));
         ctx.slots.inject('main', () => ctx.slots.register({
-          name: 'main', key: panelId, inject: () => ({ onBack: () => ctx.layout.selectPanel(null) }),
+          name: 'main', key: panelId, inject: () => ({ onBack: () => ctx.layout.selectPanel(null), onChat: openQuantityChat }),
         }, DataPanel));
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist', id: panelId, label: '数据管理', order: -100,

@@ -5,9 +5,10 @@ import { registerCommerceUI } from './commerce-ui.mjs';
 import { registerPostgresTools } from './postgres-tools.mjs';
 import { openPostgres } from './postgres-products.mjs';
 import { initializeQuantityRehearsal, registerQuantityCommand } from './quantity-rehearsal.mjs';
+import { registerQuantityChat } from './quantity-chat.mjs';
 
 export const name = 'amazon-p0-synthetic';
-export const inject = ['tools', 'webServer', 'connection', 'commands'];
+export const inject = ['tools', 'webServer', 'connection', 'commands', 'systemPrompt'];
 export async function apply(ctx) {
   if (process.env.AMAZON_QUANTITY_DATABASE_URL) {
     const pool = openPostgres(process.env.AMAZON_QUANTITY_DATABASE_URL);
@@ -16,7 +17,8 @@ export async function apply(ctx) {
     await initializeQuantityRehearsal(pool, process.env.AMAZON_QUANTITY_SOURCE_SCHEMA);
     registerCommerceUI(ctx, pool);
     registerQuantityCommand(ctx, pool);
-    console.info('amazon-quantity: rehearsal catalog and command loaded');
+    registerQuantityChat(ctx, pool);
+    console.info('amazon-quantity: rehearsal catalog, commands and chat tools loaded');
     return;
   }
   registerCommerceUI(ctx);
