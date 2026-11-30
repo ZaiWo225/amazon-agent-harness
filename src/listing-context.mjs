@@ -2,7 +2,7 @@ import { keywordCountries, readSiteKeywords } from './keyword-library.mjs';
 import { transaction } from './postgres-products.mjs';
 import { QuantityError, readProductArchive } from './quantity-archive.mjs';
 
-class ListingContextError extends Error {
+export class ListingContextError extends Error {
   constructor(message, status) {
     super(message);
     this.status = status;
@@ -103,7 +103,7 @@ export function readListingContext(pool, scope) {
     const pending = records(archive.issues)
       .filter(row => inScope(row, target.sku_code) && present(row.text))
       .map(({ kind, text }) => ({ kind, text }));
-    if (!facts.some(fact => fact.id === 'product.brand')) pending.push({ kind: 'missing', text: '确认品牌名称或是否允许无品牌写作。' });
+    if (!facts.some(fact => fact.id === 'product.brand')) pending.push({ kind: 'brand', text: '确认品牌名称或是否允许无品牌写作。' });
     if (!facts.length) pending.push({ kind: 'missing', text: '补充此 SKU 的已确认商品事实。' });
     if (!keywords.length) pending.push({ kind: 'missing', text: '补充该站点可供文案使用的关键词。' });
 

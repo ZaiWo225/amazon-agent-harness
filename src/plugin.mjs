@@ -8,9 +8,10 @@ import { initializeQuantityRehearsal, registerQuantityCommand } from './quantity
 import { quantityScopeResponse, registerQuantityChat } from './quantity-chat.mjs';
 import { createKeywordLibrary, keywordLibraryHandler } from './keyword-library.mjs';
 import { listingContextHandler } from './listing-context.mjs';
+import { createListingGenerator, harnessListingCompletion, listingGenerationHandler } from './listing-generation.mjs';
 
 export const name = 'amazon-p0-synthetic';
-export const inject = ['tools', 'webServer', 'connection', 'commands', 'systemPrompt'];
+export const inject = ['tools', 'webServer', 'connection', 'commands', 'systemPrompt', 'llm', 'agentDefaultModel'];
 export async function apply(ctx) {
   if (process.env.AMAZON_QUANTITY_DATABASE_URL) {
     const pool = openPostgres(process.env.AMAZON_QUANTITY_DATABASE_URL);
@@ -27,6 +28,10 @@ export async function apply(ctx) {
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/listing-context', methods: ['GET'], requestBody: 'buffered',
       fetch: listingContextHandler(pool),
+    }));
+    ctx.effect(() => ctx.connection.fetch.register({
+      path: '/api/commerce/listing-generate', methods: ['POST'], requestBody: 'buffered',
+      fetch: listingGenerationHandler(createListingGenerator(pool, harnessListingCompletion(ctx))),
     }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/quantity-scope', methods: ['GET'], requestBody: 'buffered',

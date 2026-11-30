@@ -14,6 +14,7 @@ import { initialQuantityArchiveId } from '../src/quantity-archive.mjs';
 import { attachmentHandler, openMigratedAttachments } from '../src/migrated-attachments.mjs';
 import { createKeywordLibrary } from '../src/keyword-library.mjs';
 import { listingContextHandler } from '../src/listing-context.mjs';
+import { createListingGenerator, harnessListingCompletion, listingGenerationHandler } from '../src/listing-generation.mjs';
 import { createQuantityFixture } from './fixtures/quantity-legacy.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
@@ -60,6 +61,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await initializeQuantityRehearsal(pool, stagingSchema);
       await checkKeywords(pool);
       await checkListingContext(pool);
+      await checkListingGeneration(pool);
       await checkAttachmentDownload(pool, bundle, stagingSchema);
       const save = createQuantityService(pool);
       await assert.rejects(save('session', 'w2 p s 1 3'), /不属于/);
@@ -147,6 +149,62 @@ async function checkListingContext(pool) {
   assert.equal((await read('w2', 'p2', 's', 'UK')).status, 404);
   assert.equal((await read('w', 'p3', 'hidden', 'UK')).status, 404);
   assert.equal((await read('w2', 'p2', 's2', 'US')).status, 400);
+}
+
+async function checkListingGeneration(pool) {
+  const output = {
+    title: 'Example Brand Aluminium Product', highlights: 'Green water filter, size M',
+    bullets: ['Aluminium construction', 'Green finish', 'Size M', 'Pack of five', 'See specifications'],
+    description: 'Aluminium product in green, size M. Five items per pack.',
+    searchTerms: 'water filter legacy legacy', factIds: ['product.brand', 'common_facts[0]', 'sku.pack_quantity'],
+    keywordKeys: ['water filter', 'legacy uk term'], pending: ['核实适用场景。'],
+  };
+  let result = output;
+  const calls = [];
+  const complete = harnessListingCompletion({
+    agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'test-model' }) },
+    llm: {
+      async prepareCall(config, signal) {
+        assert.equal(signal.aborted, false);
+        return { config, async *stream(request) {
+          calls.push(request);
+          yield { type: 'text-delta', text: JSON.stringify(result) };
+          yield { type: 'finish', reason: { kind: 'stop' } };
+        } };
+      },
+    },
+  });
+  const route = listingGenerationHandler(createListingGenerator(pool, complete));
+  const makeRequest = body => new Request('http://localhost/api/commerce/listing-generate',
+    { method: 'POST', body: JSON.stringify(body) });
+  const scope = { workspace: 'w2', product: 'p2', sku: 's2', country: 'UK' };
+  const res = await route(makeRequest(scope));
+  assert.equal(res.status, 200);
+  const draft = await res.json();
+  assert.equal(draft.document.variants[0].titlePart1, output.title);
+  assert.equal(draft.document.variants[0].searchTerms, 'legacy');
+  assert.equal(draft.evidence.facts[1].source.evidence[0].locator, 'line 2');
+  assert.equal(draft.evidence.keywords[0].source.label, 'Test batch');
+  assert.ok(draft.pending.some(({ text }) => text === 'Confirm compatibility'));
+  assert.ok(draft.pending.some(({ text }) => text === '核实适用场景。'));
+  assert.deepEqual(draft.model, { provider: 'test', name: 'test-model' });
+  const prompt = JSON.parse(calls[0].messages[0].content[0].text);
+  assert.deepEqual(prompt.keywords.map(keyword => keyword.term), ['water filter', 'legacy UK term']);
+  assert.equal(calls[0].tools, undefined);
+  for (const privateValue of ['quote', 'assetId', 'Unconfirmed description', 'Ten years']) {
+    assert.ok(!JSON.stringify(prompt).includes(privateValue));
+  }
+  assert.equal((await route(makeRequest({ ...scope, workspace: 'w' }))).status, 404);
+  assert.equal((await route(makeRequest({ workspace: 'w', product: 'p', sku: 's', country: 'UK' }))).status, 409);
+  assert.equal(calls.length, 1);
+  result = { ...output, searchTerms: 'unlisted phrase' };
+  assert.equal((await route(makeRequest(scope))).status, 502);
+  result = { ...output, factIds: ['product.brand', 'other-sku'] };
+  assert.equal((await route(makeRequest(scope))).status, 502);
+  result = { ...output, searchTerms: '', factIds: ['sku.pack_quantity'], keywordKeys: [], title: 'Synthetic Product' };
+  const unbranded = await route(makeRequest({ workspace: 'w', product: 'p', sku: 's', country: 'UK', unbranded: true }));
+  assert.equal(unbranded.status, 200);
+  assert.equal((await unbranded.json()).unbranded, true);
 }
 
 async function checkKeywords(pool) {
