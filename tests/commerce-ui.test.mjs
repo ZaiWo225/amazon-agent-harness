@@ -73,6 +73,11 @@ test('native panel pairs navigation and opens a workspace chat only after the ta
   navigation.length = 0;
   await assert.rejects(open(), /scope conflict/);
   assert.deepEqual(navigation, ['harness-workspace', ['created-session', '/quantity-sku project product sku']]);
+  const dock = registrations.find(x => x.entry.id === 'amazon-quantity-scope');
+  const targetScope = { sessionId: 'sku-chat', workspaceName: 'Project', productName: 'Product', skuCode: 'TARGET' };
+  states.push(targetScope, targetScope);
+  assert.equal(dock.component(dock.entry.inject('sku-chat')).children[0], 'Project / Product / SKU TARGET');
+  assert.equal(dock.component(dock.entry.inject('another-chat')), null);
 });
 
 test('demo asset has a static restricted route, explicit sample notice and valid script; disposal unregisters it', async () => {

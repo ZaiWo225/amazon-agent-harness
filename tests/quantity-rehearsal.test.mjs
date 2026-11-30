@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { exportLegacy, importLegacy } from '../scripts/legacy-data.mjs';
+import { importLegacy } from '../scripts/legacy-data.mjs';
 import { createMigratedCatalog } from '../src/migrated-catalog.mjs';
 import { openPostgres } from '../src/postgres-products.mjs';
 import { createQuantityService, initializeQuantityRehearsal, parseQuantityCommand, quantitySchema,
   registerQuantityCommand } from '../src/quantity-rehearsal.mjs';
-import { quantityChatTools, registerQuantityChat, requestedQuantity } from '../src/quantity-chat.mjs';
+import { quantityChatTools, quantityScopeResponse, registerQuantityChat, requestedQuantity } from '../src/quantity-chat.mjs';
+import { createQuantityFixture } from './fixtures/quantity-legacy.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
 const dbUrl = process.env.AMAZON_P1_TEST_DATABASE_URL;
@@ -38,41 +38,6 @@ test('quantity command accepts only a scoped target, revision and integer quanti
     'w p s 0 3 extra', 'w p s 0\n3']) assert.throws(() => parseQuantityCommand(input));
 });
 
-async function fixture(root) {
-  const source = join(root, 'source');
-  await mkdir(join(source, 'files'), { recursive: true });
-  const sqlite = new DatabaseSync(join(source, 'app.sqlite3'));
-  const archive = { schema: 'product-intake/v1', product_id: 'p',
-    skus: [{ id: 's', pack_quantity: 2, size: 'legacy' }, { id: 'other', pack_quantity: 9 }],
-    source_manifest: [{ evidence: 'preserved' }] };
-  try {
-    for (const file of ['schema.sql', 'migration_2.sql', 'migration_3.sql', 'migration_4.sql', 'migration_5.sql']) {
-      sqlite.exec(await readFile(join(legacyApp, file), 'utf8'));
-    }
-    sqlite.exec(`
-      INSERT INTO workspaces VALUES ('w','Workshop','active','2026-11-30'), ('w2','Other','active','2026-11-30');
-      INSERT INTO products (id,workspace_id,name) VALUES ('p','w','Product'), ('p2','w2','Other product');
-      INSERT INTO skus (id,product_id,code,name) VALUES ('s','p','TARGET','Target'), ('other','p','OTHER','Other'), ('s2','p2','CROSS','Cross');
-      INSERT INTO agent_facts VALUES ('s',2,1,'legacy'), ('other',9,4,'legacy');
-      INSERT INTO artifacts VALUES ('a','w','Archive','2026-11-30');
-      INSERT INTO tasks (id,workspace_id,kind,request,status,created_at,started_at)
-      VALUES ('t1','w','manual','','completed','2026-11-30','2026-11-30'),
-        ('t2','w','manual','','completed','2026-11-30','2026-11-30'),
-        ('t3','w','manual','','completed','2026-11-30','2026-11-30');
-    `);
-    const insert = sqlite.prepare("INSERT INTO artifact_versions VALUES (?, 'a', ?, ?, ?, '2026-11-30')");
-    insert.run('v1', 't1', 1, JSON.stringify(archive));
-    insert.run('v2', 't2', 2, JSON.stringify(archive));
-    insert.run('v3', 't3', 3, 'non-structured artifact text');
-    sqlite.exec("INSERT INTO archive_edit_receipts VALUES ('t1','a','v1',1)");
-  } finally {
-    sqlite.close();
-  }
-  const bundle = join(root, 'bundle');
-  await exportLegacy(source, bundle);
-  return bundle;
-}
-
 test('migrated quantity, archive and catalog remain consistent through conflict, rollback and replay',
   { skip: !legacyApp || !dbUrl }, async () => {
     const root = await mkdtemp(join(tmpdir(), 'amazon-quantity-'));
@@ -83,7 +48,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
     let created = false;
     let pool;
     try {
-      const bundle = await fixture(root);
+      const bundle = await createQuantityFixture(root, legacyApp);
       await admin.query(`CREATE DATABASE ${database}`);
       created = true;
       pool = openPostgres(url.href);
@@ -98,7 +63,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       assert.equal(saved.version, '4');
       assert.equal(saved.revision, '2');
       await assert.rejects(save('session', 'w p s 1 5'), /修订已变化/);
-      await assert.rejects(save('session', 'w2 p2 s2 0 3'), /绑定其他产品/);
+      await assert.rejects(save('session', 'w2 p2 s2 1 3'), /绑定其他产品/);
       const unchanged = await save('session', 'w p s 2 3');
       assert.equal(unchanged.version, '4');
       assert.equal(unchanged.changed, false);
@@ -110,7 +75,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       const catalog = createMigratedCatalog(pool, quantitySchema);
       const { skus } = await catalog.detail('w', 'p');
       assert.deepEqual(skus.map(sku => [sku.id, sku.pack_quantity, sku.revision]), [['s', '3', '2'], ['other', '9', '4']]);
-      const { rows: versions } = await pool.query('SELECT version, content FROM amazon_quantity.artifact_versions ORDER BY version');
+      const { rows: versions } = await pool.query("SELECT version, content FROM amazon_quantity.artifact_versions WHERE artifact_id = 'a' ORDER BY version");
       assert.deepEqual(versions.map(row => row.version), ['2', '3', '4']);
       assert.equal(versions[1].content, 'non-structured artifact text');
       const archive = JSON.parse(versions[2].content);
@@ -147,15 +112,27 @@ async function checkChat(pool) {
   };
   registerQuantityCommand(ctx, pool);
   registerQuantityChat(ctx, pool);
-  const session = { id: 'chat' };
-  const execution = { agent: { session }, signal: new AbortController().signal };
-  const select = rawInput => commands.get('quantity-sku')({ ...execution, rawInput });
-  const read = () => tools.get(quantityChatTools[0]).execute({}, execution);
-  const save = (quantity, expectedRevision = '2') => tools.get(quantityChatTools[1]).execute({ quantity, expectedRevision }, execution);
-  const event = (type, data) => hooks.get('session/event')(session, { type, data });
+  const chat = id => {
+    const session = { id };
+    const execution = { agent: { session }, signal: new AbortController().signal };
+    return {
+      select: rawInput => commands.get('quantity-sku')({ ...execution, rawInput }),
+      read: () => tools.get(quantityChatTools[0]).execute({}, execution),
+      save: (quantity, expectedRevision = '2') => tools.get(quantityChatTools[1]).execute({ quantity, expectedRevision }, execution),
+      event: (type, data) => hooks.get('session/event')(session, { type, data }),
+    };
+  };
+  const scope = id => quantityScopeResponse(pool)(new Request('http://localhost/?session=' + encodeURIComponent(id)));
+  const { select, read, save, event } = chat('chat');
+  assert.equal((await scope('unbound')).status, 404);
+  assert.equal((await scope('invalid/id')).status, 400);
   assert.equal((await select('w2 p s')).kind, 'error');
   assert.equal((await select('w p s')).kind, 'success');
   assert.equal((await select('w p other')).kind, 'error');
+  assert.equal((await select('w2 p2 s2')).kind, 'error');
+  const display = await scope('chat');
+  assert.equal(display.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await display.json(), { workspaceName: 'Workshop', productName: 'Product', skuCode: 'TARGET' });
   await assert.rejects(createQuantityService(pool)('chat', 'w p other 4 10'), /绑定的 SKU/);
   event('turn/start');
   event('user/message', message('这个 SKU 的每包装数量是多少？'));
@@ -177,7 +154,28 @@ async function checkChat(pool) {
   assert.match(await save(4), /已找回原保存收据/);
   event('turn/end');
   await assert.rejects(save(4), /没有明确授权/);
-  const result = await createMigratedCatalog(pool, quantitySchema).detail('w', 'p');
+  const catalog = createMigratedCatalog(pool, quantitySchema);
+  const result = await catalog.detail('w', 'p');
   assert.deepEqual(result.skus.map(sku => [sku.id, sku.pack_quantity]), [['s', '4'], ['other', '9']]);
   assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM amazon_quantity.quantity_receipts')).rows[0].n, 3);
+
+  const sibling = chat('sibling');
+  const cross = chat('cross');
+  assert.equal((await sibling.select('w p other')).kind, 'success');
+  assert.equal((await cross.select('w2 p2 s2')).kind, 'success');
+  assert.deepEqual(await (await scope('cross')).json(), { workspaceName: 'Other', productName: 'Other product', skuCode: 'TARGET' });
+  for (const [target, next] of [[sibling, 10], [cross, 6]]) {
+    target.event('turn/start');
+    target.event('user/message', message('把这个 SKU 的每包装数量改成 ' + next));
+  }
+  assert.deepEqual(JSON.parse(await sibling.read()), { quantity: 9, revision: '4' });
+  assert.deepEqual(JSON.parse(await cross.read()), { quantity: 5, revision: '1' });
+  const [savedSibling, savedCross] = await Promise.all([sibling.save(10, '4'), cross.save(6, '1')]);
+  assert.match(savedSibling, /9 → 10.*档案 v6/);
+  assert.match(savedCross, /5 → 6.*档案 v2/);
+  const p1 = await catalog.detail('w', 'p');
+  const p2 = await catalog.detail('w2', 'p2');
+  assert.deepEqual(p1.skus.map(sku => [sku.id, sku.pack_quantity]), [['s', '4'], ['other', '10']]);
+  assert.deepEqual(p2.skus.map(sku => [sku.id, sku.pack_quantity]), [['s2', '6']]);
+  assert.equal((await pool.query('SELECT COUNT(*)::int AS n FROM amazon_quantity.quantity_receipts')).rows[0].n, 5);
 }

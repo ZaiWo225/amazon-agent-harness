@@ -12,6 +12,21 @@ export function requestedQuantity(message) {
   if (quantity >= 1 && quantity <= 1000) return quantity;
 }
 
+export function quantityScopeResponse(pool) {
+  const headers = { 'cache-control': 'no-store' };
+  return async request => {
+    const sessionId = new URL(request.url).searchParams.get('session');
+    if (!sessionId || !/^[a-zA-Z0-9_-]{1,240}$/.test(sessionId)) return new Response(null, { status: 400, headers });
+    try {
+      const { workspaceName, productName, skuCode } = await readChatQuantity(pool, sessionId);
+      return Response.json({ workspaceName, productName, skuCode }, { headers });
+    } catch (error) {
+      const status = error instanceof QuantityError ? 404 : 503;
+      return new Response(null, { status, headers });
+    }
+  };
+}
+
 export function registerQuantityChat(ctx, pool) {
   const [readTool, saveTool] = quantityChatTools;
   const turns = new Map();
@@ -38,7 +53,7 @@ export function registerQuantityChat(ctx, pool) {
   ctx.effect(() => ctx.systemPrompt.section({
     name: 'amazon-quantity-chat',
     order: 900,
-    text: '在 Amazon 包装数量演练对话中，用户问当前 SKU 的每包装数量时，调用 amazon_read_pack_quantity。用户明确要求把当前 SKU 的每包装数量改为指定整数时，先调用读取工具，再把读取结果中的 revision 和用户指定的 quantity 传给 amazon_save_pack_quantity。身份已由产品页绑定。只查询、讨论、询问可行性或含糊时请勿写入。写入工具返回收据后，按收据转述数量、修订和档案版本。工具报错时如实报告。',
+    text: '在 Amazon 包装数量演练对话中，用户问当前 SKU 的每包装数量时，调用 amazon_read_pack_quantity。用户明确要求把当前 SKU 的每包装数量改为指定整数时，先调用读取工具，再把读取结果中的 revision 和用户指定的 quantity 传给 amazon_save_pack_quantity。每个对话只能处理产品页已绑定的 SKU。用户要处理其他 SKU 时，请引导他在对应产品页点击「在对话中修改数量」进入新对话。只查询、讨论、询问可行性或含糊时请勿写入。写入工具返回收据后，按收据转述数量、修订和档案版本。工具报错时如实报告。',
   }));
 
   ctx.tools.register(defineTool({

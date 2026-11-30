@@ -4,11 +4,23 @@
 
 同日通过 Ego Lite 和真实 DeepSeek-V4.1-Flash 验收自然语言。先询问当前数量，聊天返回 3，库中数量和收据数保持原值。接着发送「把这个 SKU 的每包装数量改成 4」。同一对话的 Harness 记录包含两次读取和一次保存调用。聊天、重新打开的产品页和 PostgreSQL 都读到 4，数量修订为 4，档案为 v11。数据库本轮新增一张收据，其他 SKU 的数量保持原值。
 
+## 多产品与 SKU 验收
+
+在另建的 PostgreSQL 演练库中，用两个项目、两个产品和三个合成 SKU 验证。两个产品各有一个编码为 `TARGET` 的 SKU。Ego Lite 显示每个对话绑定的项目、产品和 SKU，真实 DeepSeek 在三个对话中各调用一次保存工具。
+
+| 项目 | 产品 | SKU | 聊天、产品页和 PostgreSQL |
+| --- | --- | --- | --- |
+| Workshop | Product | TARGET | 2 → 3 |
+| Workshop | Product | OTHER | 9 → 10 |
+| Other | Other product | TARGET | 5 → 6 |
+
+在第一个对话尝试修改同一产品的其他 SKU，或另一个项目的同编码 SKU，都被拒绝。两次拒绝后数据库保持原值，未新增收据。切回第一个对话时，显示的范围与历史收据仍正确。询问如何处理其他 SKU 时，DeepSeek 引导用户从对应产品页进入新对话。未登录访问范围接口返回 HTTP 401。上一轮已迁入的真实 SKU 在原演练库维持数量 4。
+
 ## 启动和操作
 
 1. 选一座专用的本地 PostgreSQL 演练数据库，命名为 `amazon_quantity_rehearsal` 或带字母数字后缀。按 [迁移与恢复演练](LEGACY-DATA-REHEARSAL-2026-11-24.md) 导入已验证的 SQLite 私有导出包。
 2. 在启动终端通过私有配置设置 `AMAZON_QUANTITY_DATABASE_URL`，用 `AMAZON_QUANTITY_SOURCE_SCHEMA` 指向该库的 `amazon_stage_<摘要>`。运行 `./start-p0.ps1 -QuantityRehearsal`。启动时把相关表从暂存 schema 复制到可写的 `amazon_quantity`，重启复用这份演练数据。
-3. 打开启动输出中的本地认证 URL。通过 Harness 原生设置或启动进程的 `DEEPSEEK_API_KEY` 配置 DeepSeek。进入「数据管理 → 产品 → SKU」，点击目标行的「在对话中修改数量」，打开绑定该 SKU 的会话。可以问「这个 SKU 的每包装数量是多少？」或说「把这个 SKU 的每包装数量改成 4」。重新打开产品页可读回新值。
+3. 打开启动输出中的本地认证 URL。通过 Harness 原生设置或启动进程的 `DEEPSEEK_API_KEY` 配置 DeepSeek。进入「数据管理 → 产品 → SKU」，点击目标行的「在对话中修改数量」。在输入框旁核对项目、产品和 SKU 后，可以问「这个 SKU 的每包装数量是多少？」或说「把这个 SKU 的每包装数量改成 4」。重新打开产品页可读回新值。
 4. 使用显式命令时，在目标 SKU 行点击「生成修改命令」，填写 1–1000 的整数，再把命令粘贴到聊天发送。如果提交后未看到收据，在同一对话重发原命令。若修订过期，重新打开产品页获取当前修订。要在自然语言对话中处理另一个 SKU，先从产品页打开该 SKU 的对话。
 
 ## 一致性和范围

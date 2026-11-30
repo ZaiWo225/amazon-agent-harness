@@ -99,9 +99,11 @@ async function selectSku(pool, sessionId, rawInput, signal) {
 export async function readChatQuantity(pool, sessionId) {
   const { rows: [row] } = await pool.query(`
     SELECT b.workspace_id AS "workspaceId", b.product_id AS "productId", s.id AS "skuId",
+      w.name AS "workspaceName", p.name AS "productName", s.code AS "skuCode",
       f.pack_quantity::int AS quantity, COALESCE(f.revision,0) AS revision
     FROM amazon_quantity.session_sku_scope ss
     JOIN amazon_quantity.session_scope b USING (session_id)
+    JOIN amazon_quantity.workspaces w ON w.id = b.workspace_id
     JOIN amazon_quantity.products p ON p.id = b.product_id AND p.workspace_id = b.workspace_id
     JOIN amazon_quantity.skus s ON s.id = ss.sku_id AND s.product_id = p.id
     LEFT JOIN amazon_quantity.agent_facts f ON f.sku_id = s.id
