@@ -1,22 +1,30 @@
 import { openPostgres, transaction } from './postgres-products.mjs';
 import { quantitySchema } from './quantity-rehearsal.mjs';
 import { QuantityError, readProductArchive } from './quantity-archive.mjs';
+import { attachmentHandler, openMigratedAttachments } from './migrated-attachments.mjs';
 
 const catalogPath = '/api/commerce/migrated-products';
 const archivePath = '/api/commerce/migrated-product-archive';
 const json = (data, status = 200) => Response.json(data, { status, headers: { 'cache-control': 'no-store' } });
 
-export function createMigratedCatalog(pool, schemaName) {
+export function createMigratedCatalog(pool, schemaName, { attachments = false } = {}) {
   if (schemaName !== quantitySchema && !/^amazon_stage_[a-f0-9]{24}$/.test(schemaName ?? '')) {
     throw new Error('AMAZON_LEGACY_SCHEMA must name a verified migration stage.');
   }
   const schema = `"${schemaName}"`;
   const visible = (kind, column) => `NOT EXISTS (
     SELECT 1 FROM ${schema}.management_trash deleted WHERE deleted.kind = '${kind}' AND deleted.entity_id = ${column})`;
-  const activeProduct = `
-    FROM ${schema}.products p JOIN ${schema}.workspaces w ON w.id = p.workspace_id
-    WHERE ${visible('workspace', 'w.id')} AND ${visible('product', 'p.id')}`;
+  const productFrom = `FROM ${schema}.products p JOIN ${schema}.workspaces w ON w.id = p.workspace_id`;
+  const active = `${visible('workspace', 'w.id')} AND ${visible('product', 'p.id')}`;
+  const activeProduct = `${productFrom} WHERE ${active}`;
   return {
+    async attachment(workspaceId, productId, assetId) {
+      const { rows: [asset] } = await pool.query(`SELECT a.filename, a.size, a.checksum, a.storage_ref
+        ${productFrom} JOIN ${schema}.assets a ON a.workspace_id = w.id
+        WHERE ${active} AND w.id = $1 AND p.id = $2 AND a.id = $3 AND ${visible('asset', 'a.id')}`,
+      [workspaceId, productId, assetId]);
+      return asset;
+    },
     async archive(workspaceId, productId) {
       return transaction(pool, async db => {
         await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
@@ -49,7 +57,7 @@ export function createMigratedCatalog(pool, schemaName) {
           ORDER BY a.created_at DESC, a.legacy_row_order DESC LIMIT 101`, [workspaceId]),
       ]);
       return { product, skus: skuList.rows.slice(0, 100), sources: sourceList.rows.slice(0, 100),
-        truncated: skuList.rows.length > 100 || sourceList.rows.length > 100 };
+        truncated: skuList.rows.length > 100 || sourceList.rows.length > 100, ...(attachments && { attachments: true }) };
     },
   };
 }
@@ -94,7 +102,7 @@ export function archiveHandler(catalog) {
   };
 }
 
-export function registerMigratedCatalog(ctx, rehearsalPool) {
+export async function registerMigratedCatalog(ctx, rehearsalPool) {
   const databaseUrl = process.env.AMAZON_LEGACY_DATABASE_URL;
   const schemaName = process.env.AMAZON_LEGACY_SCHEMA;
   if (!rehearsalPool && !databaseUrl && !schemaName) return;
@@ -104,9 +112,21 @@ export function registerMigratedCatalog(ctx, rehearsalPool) {
     ctx.effect(() => () => pool.end());
     pool.on('error', () => console.error('amazon-catalog: PostgreSQL idle connection lost'));
   }
-  const catalog = createMigratedCatalog(pool, rehearsalPool ? quantitySchema : schemaName);
+  const activeSchema = rehearsalPool ? quantitySchema : schemaName;
+  const bundle = process.env.AMAZON_LEGACY_BUNDLE_DIR;
+  const baseCatalog = createMigratedCatalog(pool, activeSchema);
+  let download;
+  if (bundle) {
+    const { rows: [marker] } = await pool.query(`SELECT sha256 FROM "${activeSchema}".import_source`);
+    download = await openMigratedAttachments(bundle, marker?.sha256);
+  }
+  const catalog = download ? createMigratedCatalog(pool, activeSchema, { attachments: true }) : baseCatalog;
   ctx.effect(() => ctx.connection.fetch.register({
     path: catalogPath, methods: ['GET'], requestBody: 'buffered', fetch: catalogHandler(catalog),
+  }));
+  if (download) ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/commerce/migrated-attachment', methods: ['GET'], requestBody: 'buffered',
+    fetch: attachmentHandler(catalog, download),
   }));
   ctx.effect(() => ctx.connection.fetch.register({
     path: archivePath, methods: ['GET'], requestBody: 'buffered', fetch: archiveHandler(catalog),

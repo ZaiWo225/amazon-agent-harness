@@ -99,6 +99,42 @@ window.__ModuleLoader__.load({
           }, `${position === 0 ? '当前版' : '上一版'} v${version.version}`))),
         h(ArchiveSnapshot, { key: versions[index].version, version: versions[index] }));
     }
+    function AttachmentDownload({ product, asset }) {
+      const [busy, setBusy] = React.useState(false);
+      const [message, setMessage] = React.useState('');
+      async function download() {
+        setBusy(true);
+        setMessage('');
+        try {
+          const query = new URLSearchParams({ workspace: product.workspace_id, product: product.id, asset: asset.id });
+          const response = await fetch('/api/commerce/migrated-attachment?' + query);
+          if (!response.ok) {
+            const details = await response.json().catch(() => ({}));
+            setMessage(details.error ?? '暂时无法下载附件。');
+            return;
+          }
+          const name = response.headers.get('content-disposition')?.split("filename*=UTF-8''")[1];
+          if (!name) throw new Error('Missing attachment filename');
+          const filename = decodeURIComponent(name);
+          const url = URL.createObjectURL(await response.blob());
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = filename;
+          document.body.append(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+        } catch {
+          setMessage('暂时无法下载附件。');
+        } finally {
+          setBusy(false);
+        }
+      }
+      return h(React.Fragment, null,
+        h('button', { type: 'button', disabled: busy, style: actionStyle, onClick: download,
+          'aria-label': '下载原件 ' + asset.filename }, busy ? '正在核对…' : '下载原件'),
+        message && h('p', { role: 'alert' }, message));
+    }
     function QuantityCommand({ product, sku }) {
       const [quantity, setQuantity] = React.useState(sku.pack_quantity ?? '');
       const [copied, setCopied] = React.useState(false);
@@ -180,7 +216,9 @@ window.__ModuleLoader__.load({
             chatError && h('p', { role: 'alert' }, chatError),
             editingSku && h(QuantityCommand, { key: editingSku.id, product: detail.product, sku: editingSku }),
             h('h2', null, '项目来源'),
-            catalogTable([['文件名', text('filename')], ['类型', text('mime_type')], ['字节数', text('size')]], detail.sources, 'id'),
+            catalogTable([['文件名', text('filename')], ['类型', text('mime_type')], ['字节数', text('size')],
+              ...(detail.attachments ? [['原件', asset => h(AttachmentDownload, { asset, product: detail.product })]] : [])],
+            detail.sources, 'id'),
             detail.truncated && h('p', null, 'SKU 和来源各最多显示 100 条。'))
             : h('p', { role: 'status' }, '正在读取产品…'));
       } else {

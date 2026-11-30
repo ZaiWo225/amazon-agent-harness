@@ -83,7 +83,7 @@ test('native panel pairs navigation and opens a workspace chat only after the ta
 test('demo asset has a static restricted route, explicit sample notice and valid script; disposal unregisters it', async () => {
   let route, api, disposed = false;
   const cleanups = [];
-  registerCommerceUI({
+  await registerCommerceUI({
     webServer: { register: entry => { route = entry; return () => { disposed = true; }; } },
     connection: { fetch: { register: entry => { api = entry; return () => {}; } } },
     effect: effect => { cleanups.push(effect()); },

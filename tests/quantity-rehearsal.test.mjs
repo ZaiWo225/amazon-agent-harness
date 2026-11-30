@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -11,6 +11,7 @@ import { createQuantityService, initializeQuantityRehearsal, parseQuantityComman
   registerQuantityCommand } from '../src/quantity-rehearsal.mjs';
 import { quantityChatTools, quantityScopeResponse, registerQuantityChat, requestedQuantity } from '../src/quantity-chat.mjs';
 import { initialQuantityArchiveId } from '../src/quantity-archive.mjs';
+import { attachmentHandler, openMigratedAttachments } from '../src/migrated-attachments.mjs';
 import { createQuantityFixture } from './fixtures/quantity-legacy.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
@@ -55,6 +56,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       pool = openPostgres(url.href);
       const { stagingSchema } = await importLegacy(pool, bundle);
       await initializeQuantityRehearsal(pool, stagingSchema);
+      await checkAttachmentDownload(pool, bundle, stagingSchema);
       const save = createQuantityService(pool);
       await assert.rejects(save('session', 'w2 p s 1 3'), /不属于/);
       const [saved, duplicate] = await Promise.all([save('session', 'w p s 1 3'), save('session', 'w p s 1 3')]);
@@ -105,6 +107,35 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       }
     }
   });
+
+async function checkAttachmentDownload(pool, bundle, stagingSchema) {
+  const { rows: [marker] } = await pool.query('SELECT sha256 FROM amazon_quantity.import_source');
+  await assert.rejects(openMigratedAttachments(bundle, '0'.repeat(64)), /does not match/);
+  const download = await openMigratedAttachments(bundle, marker.sha256);
+  const path = join(bundle, 'files', 'synthetic-partial-spec.txt');
+  const bytes = await readFile(path);
+  const request = (workspace, product, asset = 'partial-source') =>
+    new Request('http://localhost/?' + new URLSearchParams({ workspace, product, asset }));
+  for (const schema of [quantitySchema, stagingSchema]) {
+    const run = attachmentHandler(createMigratedCatalog(pool, schema), download);
+    assert.equal((await run(request('w2', 'p2'))).status, 404);
+    assert.equal((await run(request('w2', 'p4'))).status, 404);
+    assert.equal((await run(request('w', 'p4', '../synthetic-partial-spec.txt'))).status, 404);
+    const response = await run(request('w', 'p4'));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'application/octet-stream');
+    assert.match(response.headers.get('content-disposition'), /^attachment;/);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+    const corrupted = Buffer.from(bytes);
+    corrupted[0] ^= 1;
+    try {
+      await writeFile(path, corrupted);
+      assert.equal((await run(request('w', 'p4'))).status, 409);
+    } finally {
+      await writeFile(path, bytes);
+    }
+  }
+}
 
 async function checkInitialArchive(pool) {
   const save = createQuantityService(pool);

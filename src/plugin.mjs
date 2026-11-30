@@ -15,7 +15,7 @@ export async function apply(ctx) {
     ctx.effect(() => () => pool.end());
     pool.on('error', () => console.error('amazon-quantity: PostgreSQL idle connection lost'));
     await initializeQuantityRehearsal(pool, process.env.AMAZON_QUANTITY_SOURCE_SCHEMA);
-    registerCommerceUI(ctx, pool);
+    await registerCommerceUI(ctx, pool);
     registerQuantityCommand(ctx, pool);
     registerQuantityChat(ctx, pool);
     ctx.effect(() => ctx.connection.fetch.register({
@@ -25,7 +25,7 @@ export async function apply(ctx) {
     console.info('amazon-quantity: rehearsal catalog, commands and chat tools loaded');
     return;
   }
-  registerCommerceUI(ctx);
+  await registerCommerceUI(ctx);
   if (process.env.AMAZON_P1_DATABASE_URL) {
     await registerPostgresTools(ctx, process.env.AMAZON_P1_DATABASE_URL);
     console.info('amazon-p1: PostgreSQL synthetic tools loaded');
