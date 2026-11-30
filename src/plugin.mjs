@@ -29,8 +29,8 @@ export async function apply(ctx) {
     registerQuantityChat(ctx, pool);
     const listings = createProductListingStore(pool);
     const complete = harnessTextCompletion(ctx);
-    const generateListing = createListingGenerator(pool, complete);
     const competitors = createCompetitorAnalysis(pool, harnessTextCompletion(ctx, { maxTokens: 10_000 }));
+    const generateListing = createListingGenerator(pool, complete, { readCompetitors: competitors.read });
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/competitor-analysis', methods: ['GET', 'POST'], requestBody: 'buffered',
       fetch: competitorAnalysisHandler(competitors),

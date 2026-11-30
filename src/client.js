@@ -328,6 +328,7 @@ window.__ModuleLoader__.load({
         { type: 'button', style: actionStyle, onClick, disabled: busy || disabled }, label);
       const missingBrand = context?.pending.some(issue => issue.kind === 'brand');
       const evidence = entry?.evidence;
+      const referenceFieldNames = { title: '主标题', highlights: '亮点段', description: '商品描述' };
       return h('div', { style: { maxWidth: 760, display: 'grid', gap: 12 } },
         missingBrand && h('label', null, h('input', { type: 'checkbox', checked: unbranded, disabled: busy,
           onChange: event => setUnbranded(event.target.checked) }), '已确认无品牌，允许按无品牌写作'),
@@ -363,6 +364,12 @@ window.__ModuleLoader__.load({
             ].filter(Boolean).join(' · '))),
             ...evidence.keywords.map(keyword => h('li', { key: 'keyword-' + keyword.key },
               [keyword.term, keyword.source.label, keyword.source.locator ?? keyword.source.line].filter(Boolean).join(' · '))))),
+        evidence?.competitorReferences?.length > 0 && h('details', null, h('summary', null, '生成时参考的竞品结论'),
+          h('ul', null, evidence.competitorReferences.map(reference => h('li', { key: reference.id + ':' + reference.field },
+            h('strong', null, (referenceFieldNames[reference.field] ?? '卖点 ' + reference.field.slice(-1)) + ' · ' + reference.dimension),
+            ' · ', h('a', { href: reference.url, target: '_blank', rel: 'noopener noreferrer' }, reference.asin),
+            h('blockquote', null, reference.quote), h('p', null, reference.action),
+            h('small', null, '竞品报告版本 ' + reference.version))))),
         html && h('iframe', { title: 'Listing 预览', sandbox: '', srcDoc: html,
           style: { width: '100%', minHeight: 530, border: '1px solid #d2ddd4', borderRadius: 6 } }));
     }

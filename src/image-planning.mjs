@@ -1,5 +1,6 @@
 import { ListingContextError, readListingContext } from './listing-context.mjs';
 import { skuWorkflowReports } from './sku-workflow-reports.mjs';
+import { competitorFindingReferences } from './competitor-analysis.mjs';
 
 const languages = { UK: 'English (UK)', DE: 'German', ES: 'Spanish', FR: 'French', IT: 'Italian' };
 const system = [
@@ -97,11 +98,7 @@ export function createImagePlanning(pool, complete, { readCompetitors, readListi
         ]);
         const current = listing.current;
         const variant = current?.document.variants[0];
-        const competitorRefs = (competitor?.findings ?? []).map((item, index) => ({
-          id: 'c' + (index + 1), asin: item.asin,
-          url: competitor.sources.find(source => source.asin === item.asin).url,
-          quote: item.quote, dimension: item.dimension, action: item.action, version: competitor.version,
-        }));
+        const competitorRefs = competitorFindingReferences(competitor);
         const input = JSON.stringify({
           product: context.productName, sku: context.skuCode, country: scope.country, overlayLanguage: languages[scope.country], galleryCount,
           confirmedFacts: context.facts.map(({ id, label, value }) => ({ id, label, value })),

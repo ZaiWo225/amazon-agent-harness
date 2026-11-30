@@ -67,8 +67,8 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await initializeQuantityRehearsal(pool, stagingSchema);
       await checkKeywords(pool);
       await checkListingContext(pool);
-      await checkListingGeneration(pool);
       await checkCompetitorAnalysis(pool);
+      await checkListingGeneration(pool);
       await checkAdArchitecture(pool);
       await checkImagePlanning(pool);
       await checkAttachmentDownload(pool, bundle, stagingSchema);
@@ -166,7 +166,8 @@ async function checkListingGeneration(pool) {
     bullets: ['Aluminium construction', 'Green finish', 'Size M', 'Pack of five', 'See specifications'],
     description: 'Aluminium product in green, size M. Five items per pack.',
     searchTerms: 'water filter legacy legacy', factIds: ['product.brand', 'common_facts[0]', 'sku.pack_quantity'],
-    keywordKeys: ['water filter', 'legacy uk term'], pending: ['核实适用场景。'],
+    keywordKeys: ['water filter', 'legacy uk term'], competitorRefs: [{ id: 'c1', field: 'bullet4' }],
+    pending: ['核实适用场景。'],
   };
   let result = output;
   const calls = [];
@@ -188,7 +189,8 @@ async function checkListingGeneration(pool) {
       },
     },
   });
-  const route = listingGenerationHandler(createListingGenerator(pool, complete));
+  const competitors = createCompetitorAnalysis(pool);
+  const route = listingGenerationHandler(createListingGenerator(pool, complete, { readCompetitors: competitors.read }));
   const makeRequest = body => new Request('http://localhost/api/commerce/listing-generate',
     { method: 'POST', body: JSON.stringify(body) });
   const scope = { workspace: 'w2', product: 'p2', sku: 's2', country: 'UK' };
@@ -199,11 +201,18 @@ async function checkListingGeneration(pool) {
   assert.equal(draft.document.variants[0].searchTerms, 'legacy');
   assert.equal(draft.evidence.facts[1].source.evidence[0].locator, 'line 2');
   assert.equal(draft.evidence.keywords[0].source.label, 'Test batch');
+  const competitorReport = await competitors.read(scope);
+  assert.deepEqual(draft.evidence.competitorReferences, [{
+    id: 'c1', field: 'bullet4', asin: 'B0SYNTH001', url: 'https://www.amazon.co.uk/dp/B0SYNTH001',
+    quote: 'Plastic pot, box of four.', dimension: '数量', action: '在 Listing 和副图突出五件装',
+    version: competitorReport.version,
+  }]);
   assert.ok(draft.pending.some(({ text }) => text === 'Confirm compatibility'));
   assert.ok(draft.pending.some(({ text }) => text === '核实适用场景。'));
   assert.deepEqual(draft.model, { provider: 'test', name: 'test-model' });
   const prompt = JSON.parse(calls[0].messages[0].content[0].text);
   assert.deepEqual(prompt.keywords.map(keyword => keyword.term), ['water filter', 'legacy UK term']);
+  assert.deepEqual(prompt.competitorRefs, [{ id: 'c1', dimension: '数量', action: '在 Listing 和副图突出五件装' }]);
   assert.equal(calls[0].tools, undefined);
   for (const privateValue of ['quote', 'assetId', 'Unconfirmed description', 'Ten years']) {
     assert.ok(!JSON.stringify(prompt).includes(privateValue));
@@ -215,7 +224,20 @@ async function checkListingGeneration(pool) {
   assert.equal((await route(makeRequest(scope))).status, 502);
   result = { ...output, factIds: ['product.brand', 'other-sku'] };
   assert.equal((await route(makeRequest(scope))).status, 502);
-  result = { ...output, searchTerms: '', factIds: ['sku.pack_quantity'], keywordKeys: [], title: 'Synthetic Product' };
+  result = { ...output, competitorRefs: [{ id: 'c2', field: 'bullet4' }] };
+  assert.equal((await route(makeRequest(scope))).status, 502);
+  result = { ...output, competitorRefs: [{ id: 'c1', field: 'searchTerms' }] };
+  assert.equal((await route(makeRequest(scope))).status, 502);
+  result = { ...output, description: 'Compare with B0SYNTH001.' };
+  assert.equal((await route(makeRequest(scope))).status, 502);
+  result = { ...output, competitorRefs: [] };
+  const stale = createListingGenerator(pool, complete, {
+    readCompetitors: async () => ({ ...competitorReport,
+      facts: competitorReport.facts.map(fact => fact.id === 'sku.pack_quantity' ? { ...fact, value: 4 } : fact) }),
+  });
+  assert.deepEqual((await stale(scope)).evidence.competitorReferences, []);
+  assert.deepEqual(JSON.parse(calls.at(-1).messages[0].content[0].text).competitorRefs, []);
+  result = { ...output, searchTerms: '', factIds: ['sku.pack_quantity'], keywordKeys: [], competitorRefs: [], title: 'Synthetic Product' };
   const unbranded = await route(makeRequest({ workspace: 'w', product: 'p', sku: 's', country: 'UK', unbranded: true }));
   assert.equal(unbranded.status, 200);
   assert.equal((await unbranded.json()).unbranded, true);

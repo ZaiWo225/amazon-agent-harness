@@ -22,6 +22,14 @@ const system = [
   '逐项给出简洁结论，每个 ASIN 至多输出三条 findings。除原文摘录和 ASIN 外使用中文。gaps 列待核实资料。',
 ].join('\n');
 
+export function competitorFindingReferences(report) {
+  return (report?.findings ?? []).map((item, index) => ({
+    id: 'c' + (index + 1), asin: item.asin,
+    url: report.sources.find(source => source.asin === item.asin).url,
+    quote: item.quote, dimension: item.dimension, action: item.action, version: report.version,
+  }));
+}
+
 function text(value, max, status = 400) {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) {
     fail('竞品分析的文本为空、过长或格式无效。', status);
