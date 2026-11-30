@@ -1,0 +1,132 @@
+import { keywordCountries, readSiteKeywords } from './keyword-library.mjs';
+import { transaction } from './postgres-products.mjs';
+import { QuantityError, readProductArchive } from './quantity-archive.mjs';
+
+class ListingContextError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const present = value => typeof value === 'string' && value.trim() &&
+  !/^(unknown|待确认|未知|待补充)$/iu.test(value.trim());
+const records = value => Array.isArray(value) ? value.filter(row => row && typeof row === 'object') : [];
+const inScope = (row, code) => Array.isArray(row.sku_codes) &&
+  (row.sku_codes.length === 0 || row.sku_codes.includes(code));
+
+async function readTarget(db, { workspace, product, sku }) {
+  const { rows: [target] } = await db.query(`
+    SELECT p.name AS product_name, s.code AS sku_code, f.pack_quantity::int, f.source, f.revision
+    FROM amazon_quantity.products p
+    JOIN amazon_quantity.workspaces w ON w.id = p.workspace_id
+    JOIN amazon_quantity.skus s ON s.product_id = p.id
+    LEFT JOIN amazon_quantity.agent_facts f ON f.sku_id = s.id
+    WHERE w.id = $1 AND p.id = $2 AND s.id = $3
+      AND NOT EXISTS (SELECT 1 FROM amazon_quantity.management_trash t
+        WHERE (t.kind = 'workspace' AND t.entity_id = w.id)
+          OR (t.kind = 'product' AND t.entity_id = p.id)
+          OR (t.kind = 'sku' AND t.entity_id = s.id))`, [workspace, product, sku]);
+  if (!target) throw new ListingContextError('在指定项目和产品中找不到可用的 SKU。', 404);
+  return target;
+}
+
+function readArchiveFacts(archive, { sku }, target, reference) {
+  const facts = [];
+  const sources = new Map(records(archive.source_manifest).map(source => [source.asset_id, source]));
+  const add = (path, label, value, item, confirmation) => {
+    const evidence = records(item?.evidence);
+    if (evidence.some(ref => sources.get(ref.asset_id)?.source_role === 'research_reference')) return;
+    facts.push({ id: path, label, value, source: {
+      ...reference, path, confirmation: confirmation ?? null,
+      evidence: evidence.map(({ asset_id, locator, quote }) => {
+        const source = sources.get(asset_id);
+        return { assetId: asset_id, locator, quote, filename: source?.filename, sha256: source?.sha256 };
+      }),
+    } });
+  };
+  const product = archive.product;
+  for (const [field, label] of Object.entries({ brand: '品牌', description: '产品简介' })) {
+    const confirmation = product?.field_confirmations?.[field] ?? product?.manual_fields?.[field];
+    if (confirmation?.source === 'user' && present(product[field])) {
+      add(`product.${field}`, label, product[field], product, confirmation);
+    }
+  }
+
+  const variants = Array.isArray(archive.skus) ? archive.skus : [];
+  const matches = variants.filter(row => row?.id === sku);
+  if (matches.length > 1 || (matches[0]?.code && matches[0].code !== target.sku_code)) {
+    throw new ListingContextError('档案中的 SKU 标识有冲突，请核对档案。', 409);
+  }
+  const variant = matches[0];
+  const confirmation = variant?.manual_confirmation ?? variant?.manual_edit;
+  if (confirmation?.source === 'user') {
+    const path = `skus[${variants.indexOf(variant)}]`;
+    if (present(variant.size)) add(`${path}.size`, '尺寸', variant.size, variant, confirmation);
+    if (present(variant.color)) add(`${path}.color`, '颜色', variant.color, variant, confirmation);
+    if (Array.isArray(variant.accessories) && variant.accessories.length && variant.accessories.every(present)) {
+      add(`${path}.accessories`, '配件', variant.accessories, variant, confirmation);
+    }
+  }
+  if (Array.isArray(archive.common_facts)) {
+    for (const [index, row] of archive.common_facts.entries()) {
+      if (row?.status === 'confirmed' && inScope(row, target.sku_code) && present(row.field) && present(row.value)) {
+        add(`common_facts[${index}]`, row.field, row.value, row, row.manual_edit);
+      }
+    }
+  }
+  return facts;
+}
+
+export function readListingContext(pool, scope) {
+  const { workspace, product, sku, country } = scope;
+  if (![workspace, product, sku].every(id => typeof id === 'string' && id.trim() && id.length <= 200)
+    || !keywordCountries.includes(country)) {
+    throw new ListingContextError('项目、产品、SKU 或站点无效。', 400);
+  }
+  return transaction(pool, async db => {
+    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+    const target = await readTarget(db, scope);
+    const snapshot = await readProductArchive(db, 'amazon_quantity', workspace, product, { includeArtifactId: true });
+    const [current] = snapshot.versions;
+    if (current?.content === null) throw new ListingContextError('档案过大，无法读取写作资料。', 409);
+    const archive = current ? JSON.parse(current.content) : {};
+    const reference = current ? { kind: 'archive', artifactId: snapshot.artifactId, version: current.version } : null;
+    const facts = readArchiveFacts(archive, scope, target, reference);
+    if (target.pack_quantity != null) {
+      facts.push({ id: 'sku.pack_quantity', label: '每包装数量', value: target.pack_quantity,
+        source: { kind: 'sku-fact', skuId: sku, source: target.source, revision: target.revision } });
+    }
+
+    const library = await readSiteKeywords(db, scope, snapshot);
+    const keywords = library.entries.filter(entry => !['negative', 'competitor'].includes(entry.category));
+    const pending = records(archive.issues)
+      .filter(row => inScope(row, target.sku_code) && present(row.text))
+      .map(({ kind, text }) => ({ kind, text }));
+    if (!facts.some(fact => fact.id === 'product.brand')) pending.push({ kind: 'missing', text: '确认品牌名称或是否允许无品牌写作。' });
+    if (!facts.length) pending.push({ kind: 'missing', text: '补充此 SKU 的已确认商品事实。' });
+    if (!keywords.length) pending.push({ kind: 'missing', text: '补充该站点可供文案使用的关键词。' });
+
+    return { scope: { workspace, product, sku, country }, productName: target.product_name, skuCode: target.sku_code,
+      archive: reference, facts, keywordRevision: library.revision, keywords, pending };
+  });
+}
+
+export function listingContextHandler(pool) {
+  return async request => {
+    const params = new URL(request.url).searchParams;
+    const scope = Object.fromEntries(['workspace', 'product', 'sku', 'country'].map(key => [key, params.get(key)]));
+    const headers = { 'cache-control': 'no-store' };
+    try {
+      return Response.json(await readListingContext(pool, scope), { headers });
+    } catch (error) {
+      if (error instanceof ListingContextError) {
+        return Response.json({ error: error.message }, { status: error.status, headers });
+      }
+      if (error instanceof QuantityError) {
+        return Response.json({ error: '产品档案异常或存在冲突。' }, { status: 409, headers });
+      }
+      return Response.json({ error: '暂时无法读取 Listing 写作资料。' }, { status: 503, headers });
+    }
+  };
+}

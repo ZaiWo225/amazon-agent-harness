@@ -13,6 +13,7 @@ import { quantityChatTools, quantityScopeResponse, registerQuantityChat, request
 import { initialQuantityArchiveId } from '../src/quantity-archive.mjs';
 import { attachmentHandler, openMigratedAttachments } from '../src/migrated-attachments.mjs';
 import { createKeywordLibrary } from '../src/keyword-library.mjs';
+import { listingContextHandler } from '../src/listing-context.mjs';
 import { createQuantityFixture } from './fixtures/quantity-legacy.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
@@ -58,6 +59,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       const { stagingSchema } = await importLegacy(pool, bundle);
       await initializeQuantityRehearsal(pool, stagingSchema);
       await checkKeywords(pool);
+      await checkListingContext(pool);
       await checkAttachmentDownload(pool, bundle, stagingSchema);
       const save = createQuantityService(pool);
       await assert.rejects(save('session', 'w2 p s 1 3'), /不属于/);
@@ -109,6 +111,43 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       }
     }
   });
+
+async function checkListingContext(pool) {
+  const library = createKeywordLibrary(pool);
+  const uk = { workspace: 'w2', product: 'p2', country: 'UK' };
+  await library.save(uk, { action: 'classify', key: 'replacement filter', category: 'negative',
+    operationId: randomUUID(), revision: 2 });
+  const route = listingContextHandler(pool);
+  const read = (workspace, product, sku, country) => route(
+    new Request('http://localhost/api/commerce/listing-context?' + new URLSearchParams({ workspace, product, sku, country })),
+  );
+  const response = await read('w2', 'p2', 's2', 'UK');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const context = await response.json();
+  assert.deepEqual(context.scope, { workspace: 'w2', product: 'p2', sku: 's2', country: 'UK' });
+  assert.deepEqual(context.archive, { kind: 'archive', artifactId: 'a2', version: '1' });
+  assert.deepEqual(context.facts.map(({ value }) => value), ['Example Brand', 'M', 'green', 'Aluminium', 5]);
+  assert.deepEqual(context.facts[3].source.evidence, [
+    { assetId: 'manual', locator: 'line 2', quote: 'Aluminium', filename: 'specification.txt' },
+  ]);
+  assert.equal(context.facts[4].source.revision, '1');
+  assert.deepEqual(context.pending.filter(issue => issue.text === 'Confirm compatibility'),
+    [{ kind: 'missing', text: 'Confirm compatibility' }]);
+  assert.ok(!JSON.stringify(context).includes('Another variant conflict'));
+  assert.ok(context.keywords.some(entry => entry.term === 'legacy UK term' && entry.source.locator === 'line 4'));
+  assert.deepEqual(context.keywords.map(entry => entry.term), ['legacy UK term', 'water filter']);
+  assert.equal(context.keywordRevision, 3);
+  const german = await (await read('w2', 'p2', 's2', 'DE')).json();
+  assert.deepEqual(german.keywords.map(entry => entry.term), ['Manueller Begriff']);
+  const missing = await (await read('w', 'p3', 'unknown', 'UK')).json();
+  assert.deepEqual(missing.facts, []);
+  assert.equal(missing.pending.length, 3);
+  assert.equal((await read('w', 'p2', 's2', 'UK')).status, 404);
+  assert.equal((await read('w2', 'p2', 's', 'UK')).status, 404);
+  assert.equal((await read('w', 'p3', 'hidden', 'UK')).status, 404);
+  assert.equal((await read('w2', 'p2', 's2', 'US')).status, 400);
+}
 
 async function checkKeywords(pool) {
   const library = createKeywordLibrary(pool);

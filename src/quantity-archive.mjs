@@ -77,7 +77,7 @@ export async function findQuantityArchive(db, { workspaceId, productId, skuId })
     quantity: archive.quantities[0], missingSku };
 }
 
-export async function readProductArchive(db, schemaName, workspaceId, productId) {
+export async function readProductArchive(db, schemaName, workspaceId, productId, { includeArtifactId = false } = {}) {
   if (schemaName !== 'amazon_quantity' && !/^amazon_stage_[a-f0-9]{24}$/.test(schemaName ?? '')) {
     throw new Error('Invalid archive schema.');
   }
@@ -96,7 +96,7 @@ export async function readProductArchive(db, schemaName, workspaceId, productId)
     WHERE artifact_id = $1 AND CASE WHEN content IS JSON OBJECT
       THEN content::jsonb->>'schema' = $2 AND content::jsonb->>'product_id' = $3 END
     ORDER BY version DESC LIMIT 2`, [archive.artifact_id, archiveFormat, productId, maxArchiveBytes]);
-  return { versions };
+  return includeArtifactId ? { artifactId: archive.artifact_id, versions } : { versions };
 }
 
 function archiveSku(row) {

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { transaction } from './postgres-products.mjs';
 import { QuantityError, readProductArchive } from './quantity-archive.mjs';
 
-const countries = ['DE', 'ES', 'FR', 'IT', 'UK'];
+export const keywordCountries = ['DE', 'ES', 'FR', 'IT', 'UK'];
 const categories = ['unclassified', 'core', 'long-tail', 'competitor', 'negative'];
 const maxTerms = 5000;
 const keyFor = term => term.trim().normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ');
@@ -17,7 +17,7 @@ class KeywordError extends Error {
 
 function validateScope({ workspace, product, country }) {
   if (![workspace, product].every(id => typeof id === 'string' && id.length > 0 && id.length <= 200)
-      || !countries.includes(country)) throw new KeywordError('项目、产品或站点无效。');
+      || !keywordCountries.includes(country)) throw new KeywordError('项目、产品或站点无效。');
 }
 
 function parseEdit(edit) {
@@ -55,12 +55,13 @@ function keepFirst(entries, term, source) {
   if (!entries.has(key)) entries.set(key, { key, term: term.trim(), category: 'unclassified', source });
 }
 
-async function readLibrary(db, { workspace, product, country }) {
+// Callers verify product ownership in this transaction before reading.
+export async function readSiteKeywords(db, { workspace, product, country }, archiveSnapshot) {
   const { rows: [saved] } = await db.query(`
     SELECT revision, entries FROM amazon_quantity.keyword_libraries
     WHERE workspace_id=$1 AND product_id=$2 AND country=$3`, [workspace, product, country]);
   if (saved) return saved;
-  const { versions: [current] } = await readProductArchive(db, 'amazon_quantity', workspace, product);
+  const { versions: [current] } = archiveSnapshot ?? await readProductArchive(db, 'amazon_quantity', workspace, product);
   if (!current) return { revision: 0, entries: [] };
   if (current.content === null) throw new KeywordError('档案超出读取上限，无法安全迁入已有关键词。', 409);
   const archive = JSON.parse(current.content);
@@ -91,7 +92,7 @@ export function createKeywordLibrary(pool) {
       return transaction(pool, async db => {
         await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
         await assertProduct(db, scope, false);
-        return readLibrary(db, scope);
+        return readSiteKeywords(db, scope);
       });
     },
     async save(scope, edit) {
@@ -108,7 +109,7 @@ export function createKeywordLibrary(pool) {
           if (prior.request_hash !== fingerprint) throw new KeywordError('请求标识已用于另一项操作。', 409);
           return prior.result;
         }
-        const library = await readLibrary(db, scope);
+        const library = await readSiteKeywords(db, scope);
         if (library.revision !== edit.revision) throw new KeywordError('关键词库已更新，请重新读取后再保存。', 409);
         const entries = new Map(library.entries.map(entry => [entry.key, entry]));
         let added = 0;
