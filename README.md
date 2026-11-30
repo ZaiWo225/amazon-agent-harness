@@ -1,5 +1,7 @@
 # Amazon Agent Harness
 
+从 [项目介绍](docs/PROJECT-OVERVIEW.md) 了解项目目标、原版与迁移版功能、架构和技术选型、数据迁移、验收结果及本地运行方式。
+
 这是 Amazon Agent 的独立迁移演练项目。DeepSeek Harness 提供原生聊天和插件入口。左侧「数据管理」提供产品资料和 Listing 文案入口。见 [界面接入与验证](docs/COMMERCE-UI-INTEGRATION-2026-11-12.md) 和 [数据管理规划](docs/DATA-MANAGEMENT-PLAN-2026-11-12.md)。
 
 原项目位于 `E:/AI-Workspace/amazon agent`。已用隔离 PostgreSQL 副本验证产品数据迁移和单 SKU 包装数量修改。
@@ -25,7 +27,9 @@ npm ci
 
 模型需要调用进程的 `DEEPSEEK_API_KEY`，或按 Harness 原生模型设置配置。现有验证进程从原项目私有模型配置中只读取 API key 并通过进程环境传入；没有提交或打印密钥。新终端不会自动继承该配置，启动脚本不会自动读取原项目凭据。
 
-## 实际通过的检查
+## P0 早期验收记录
+
+下面两节保留 2026-11-12 的 P0 验证范围。当前进展和待验收事项见 [项目介绍](docs/PROJECT-OVERVIEW.md)。
 
 - npm 安装 654 包，`dsh --version` 为 0.2.2-rc.1。发布标签 commit 为 66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db；标签映射不等于对发布包源码的独立重现构建。
 - Windows 原生 Web 加载并通过本地 token 认证，自定义插件成功挂载。
@@ -35,7 +39,7 @@ npm ci
 - 独立验证实例在 3082 启动，PTY 发送 Ctrl+C 时日志出现 `amazon-p0: plugin disposed`；随后该端口无监听。验证的是关闭时资源清理，不是热卸载。
 - `node --test tests/probe-store.test.mjs` 1 个综合测试通过：数量写入、重复请求、参数冲突、过期 revision、独立进程读回、特殊操作 ID 重放。`node --check` 通过。
 
-## P0 尚未全部关闭的关卡
+## P0 当时待验收的关卡
 
 这份验证完成了 P0 基础启动和合成工具闭环，不能视为生产业务迁移通过。
 
