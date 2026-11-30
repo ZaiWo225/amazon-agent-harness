@@ -19,7 +19,7 @@ Amazon Agent 是一个面向 Amazon 运营人员的产品资料工作台。运�
 | --- | --- | --- |
 | 项目与产品目录 | 管理工作区、SPU、SKU 与来源资料，支持项目内编辑 | 已接入原生 Web 的「数据管理」，可浏览迁入的产品、SKU、旧规格原文、包装数量和项目来源清单 |
 | 对话查询与修改 | 已有产品可按明确指令局部修改基本信息、属性、SKU、卖点、国家关键词和来源关联 | 已验收按会话绑定单个 SKU 查询和保存每包装数量，支持明确的单句中文和 `/pack-quantity` |
-| 结构化产品档案 | 随产品资料保存版本，保留当前版与上一版 | 已验收更新已有档案、首次建立基础档案、向已有档案补入目标 SKU，以及最近两版留存 |
+| 结构化产品档案 | 随产品资料保存版本，保留当前版与上一版 | 已验收更新已有档案、首次建立基础档案和补入目标 SKU。产品详情可查看最多两版的 SKU、规格、数量及档案原文 |
 | 操作追踪 | 保存运行、消息、执行轨迹、历史审批和操作收据 | 新对话可显示业务工具轨迹和保存收据。旧历史已进入 PostgreSQL 暂存区，原生续聊和历史界面仍待迁移 |
 | 来源资料采集 | 原版实现原件上传、文本和静态 HTML 解析、结构化草稿与审核入库 | 已核验附件原始字节并接入项目来源清单。上传、解析、引用编辑和附件在线读取待迁移 |
 | Listing 文案 | 原版已有产品资料和关键词等基础业务 | 示例流程可编辑标题、五点、描述和 Search Terms，保存、预览、下载完整 HTML，查看上一版。当前范围为 UK、DE 的示例 SKU |
@@ -49,7 +49,7 @@ flowchart LR
     Loop --> Tools["Amazon 业务工具"]
     Web --> Commands["Harness 原生命令"]
     Commands --> Service
-    Web --> Catalog["产品目录和会话范围接口"]
+    Web --> Catalog["产品目录、档案和会话范围接口"]
     Tools --> Service["数量保存与档案服务"]
     Catalog --> DB["PostgreSQL 业务库"]
     Service --> DB
@@ -75,7 +75,7 @@ flowchart LR
 | 模块 | 负责的事情 |
 | --- | --- |
 | [probe.patch.yml](../probe.patch.yml) · [src/plugin.mjs](../src/plugin.mjs) | 组合原生运行配置、执行策略及 Amazon 扩展，按演练模式装载工具和数据接口 |
-| [src/client.js](../src/client.js) · [src/migrated-catalog.mjs](../src/migrated-catalog.mjs) | 渲染原生工作台扩展、展示会话绑定、读取目录与项目来源 |
+| [src/client.js](../src/client.js) · [src/migrated-catalog.mjs](../src/migrated-catalog.mjs) | 渲染原生工作台扩展、展示会话绑定、读取目录、档案与项目来源 |
 | [src/quantity-chat.mjs](../src/quantity-chat.mjs) · [src/execution-policy.mjs](../src/execution-policy.mjs) | 读取和保存工具、用户语句授权、允许执行的工具及活动轮次预算 |
 | [src/quantity-rehearsal.mjs](../src/quantity-rehearsal.mjs) · [src/quantity-archive.mjs](../src/quantity-archive.mjs) | 校验会话、SKU 和修订，同一事务写入数量、档案、任务与收据 |
 | [scripts/legacy-data.mjs](../scripts/legacy-data.mjs) · [sql 目录](../sql/) | 导出 SQLite 快照、核验附件、导入 PostgreSQL 暂存区及演练业务表迁移 |
@@ -113,11 +113,12 @@ flowchart LR
 | 多产品和同码 SKU | 2 个项目、2 个产品、3 个合成 SKU 分别保存。两个产品具有同一 SKU 编码，跨产品和跨 SKU 的修改被拒绝 |
 | 两个原本缺档的产品 | 在同一独立副本逐个验收。第二个产品的演练 SKU 从未填写保存为 2，形成档案 v1。此前已建档的 SKU 仍是 4，该副本的 3 个产品均有可定位的档案 |
 | 原档案缺少目标 SKU | 合成案例中从 5 改为 6，沿用原档案 ID 形成 v2。v1 原文、研究记录、来源与附件校验值保留，其他 SKU 保持原值 |
+| 产品档案只读查看 | 在恢复副本浏览当前 v11 和上一版 v10，分别显示数量 4 与 3。浏览前后业务表摘要一致 |
 | 保存可靠性 | 覆盖归属错误、同码异 ID、重复目标、过期修订、并发重发和提交前取消。实际浏览器验证过重发取回同一收据 |
 | Listing HTML 示例 | 实测保存、预览、下载、上一版、服务重启读回和下载哈希核对，另覆盖未登录拒绝访问 |
 | 当前自动化回归 | 2026-12-01 重跑当前 Harness 仓库 Node 全量，13 项通过。使用隔离 PostgreSQL，并使用原仓库 DDL 生成迁移测试夹具 |
 
-浏览器和真实模型的验收记录独立于自动化测试。原始数据和日志保存在私有运行目录。 [数量验收](SKU-QUANTITY-REHEARSAL-2026-11-30.md) · [PostgreSQL 合成闭环](POSTGRES-PILOT-2026-11-24.md) · [Listing 验收](LISTING-HTML-2026-11-12.md)
+浏览器和真实模型的验收记录独立于自动化测试。原始数据和日志保存在私有运行目录。 [数量验收](SKU-QUANTITY-REHEARSAL-2026-11-30.md) · [档案查看验收](PRODUCT-ARCHIVE-VIEW-2026-12-01.md) · [PostgreSQL 合成闭环](POSTGRES-PILOT-2026-11-24.md) · [Listing 验收](LISTING-HTML-2026-11-12.md)
 
 ## 7. 本地运行
 
@@ -140,7 +141,7 @@ npm ci
 
 ## 8. 迁移边界与后续阶段
 
-1. **迁移资料管理入口。** 对照原版，陆续接入原始附件的读取、上传和解析、档案详情以及产品来源引用。先保证原件与历史证据可读、关联可核对。
+1. **迁移资料管理入口。** 对照原版，陆续接入原始附件的读取、上传和解析以及产品来源引用。先保证原件与历史证据可读、关联可核对。
 2. **迁移高频编辑。** 继续迁入基本信息、属性、规格、卖点和国家关键词。每完成一个功能单元，就验证业务归属、写入回读、版本留存和收据，再迁下一项。
 3. **完善历史与权限。** 接入旧对话、运行和审批历史的查询。验证旧会话如何在新 Session 中继续、回收站恢复、业务角色隔离以及异常中断后的恢复。
 4. **演练正式切换。** 在隔离环境跑完整的备份、恢复和数据对账，落实档案、会话和附件的备份边界。验证冻结原库写入、最后一次迁移及回退流程后，再决定何时开放正式写入。

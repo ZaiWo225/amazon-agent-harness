@@ -1,5 +1,7 @@
 # Amazon Agent Harness
 
+交接、试用和复验请看 [项目交付说明](docs/DELIVERY.md)。
+
 从 [项目介绍](docs/PROJECT-OVERVIEW.md) 了解项目目标、原版与迁移版功能、架构和技术选型、数据迁移、验收结果及本地运行方式。
 
 这是 Amazon Agent 的独立迁移演练项目。DeepSeek Harness 提供原生聊天和插件入口。左侧「数据管理」提供产品资料和 Listing 文案入口。见 [界面接入与验证](docs/COMMERCE-UI-INTEGRATION-2026-11-12.md) 和 [数据管理规划](docs/DATA-MANAGEMENT-PLAN-2026-11-12.md)。
