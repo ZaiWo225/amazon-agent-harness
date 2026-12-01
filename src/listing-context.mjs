@@ -41,8 +41,10 @@ function readArchiveFacts(archive, { sku }, target, reference) {
   const facts = [];
   const sources = new Map(records(archive.source_manifest).map(source => [source.asset_id, source]));
   const add = (path, label, value, item, confirmation) => {
-    const evidence = records(item?.evidence);
-    if (evidence.some(ref => sources.get(ref.asset_id)?.source_role === 'research_reference')) return;
+    const refs = records(item?.evidence);
+    const evidence = refs.filter(ref => sources.get(ref.asset_id)?.source_role !== 'research_reference');
+    // Direct user confirmation is evidence for this value even if a migrated record carries older research references.
+    if (refs.length !== evidence.length && confirmation?.source !== 'user') return;
     facts.push({ id: path, label, value, source: {
       ...reference, path, confirmation: confirmation ?? null,
       evidence: evidence.map(({ asset_id, locator, quote }) => {
@@ -127,8 +129,8 @@ export function readListingFamily(pool, scope) {
       SELECT id FROM amazon_quantity.skus s WHERE product_id = $1 AND id <> $2
       AND NOT EXISTS (SELECT 1 FROM amazon_quantity.management_trash t
         WHERE t.kind = 'sku' AND t.entity_id = s.id)
-      ORDER BY code, id LIMIT 8`, [scope.product, scope.sku]);
-    if (rows.length > 7) throw new ListingContextError('整款 Listing 最多支持 8 个有效 SKU。', 409);
+      ORDER BY code, id LIMIT 12`, [scope.product, scope.sku]);
+    if (rows.length > 11) throw new ListingContextError('整款 Listing 最多支持 12 个有效 SKU。', 409);
     const contexts = [primary];
     for (const row of rows) contexts.push(await readContext(db, { ...scope, sku: row.id }, false));
     return contexts;

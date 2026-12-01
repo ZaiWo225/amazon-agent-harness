@@ -3,6 +3,8 @@ import { ListingContextError, readListingContext, readListingFamily } from './li
 import { competitorFindingReferences } from './competitor-analysis.mjs';
 import { QuantityError } from './quantity-archive.mjs';
 import { listingFieldLimits as limits } from './product-listings.mjs';
+import { findUnverifiedClaim, fitSkillDescription, fitSkillHighlights, fitSkillSearchTerms,
+  scopedSkillSupplement, validateSkillDescription } from './listing-writing-skill.mjs';
 
 const languages = { UK: 'English (UK)', DE: 'Deutsch', ES: 'Español', FR: 'Français', IT: 'Italiano' };
 const categoryOrder = ['core', 'long-tail', 'unclassified'];
@@ -29,12 +31,12 @@ function draftError(message) {
   return new ListingContextError(message, 502);
 }
 
-function readText(value, limit, { optional = false, bytes = false } = {}) {
-  if (typeof value !== 'string' || (!optional && !value.trim()) ||
-      (bytes ? Buffer.byteLength(value) : [...value].length) > limit) {
-    throw draftError('模型返回的 Listing 字段为空、过长或格式不正确。');
-  }
-  return value.trim();
+function readText(value, limit, { optional = false, bytes = false, label = 'Listing 字段' } = {}) {
+  const text = typeof value === 'string' ? value.trim() : null;
+  if (text === null || (!optional && !text)) throw draftError(`${label}必须是${optional ? '' : '非空'}字符串。`);
+  const count = bytes ? Buffer.byteLength(text) : [...text].length;
+  if (count > limit) throw draftError(`${label}当前 ${count} ${bytes ? '字节' : '字符'}，上限为 ${limit}。`);
+  return text;
 }
 
 function selectReferences(ids, records, key) {
@@ -64,7 +66,7 @@ function selectCompetitorReferences(value, available) {
   return result;
 }
 
-function parseDraft(raw, context, keywords, brand, competitorRefs, role) {
+function parseDraft(raw, context, keywords, brand, competitorRefs, role, skill) {
   const text = raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, '$1');
   let result;
   try {
@@ -72,11 +74,12 @@ function parseDraft(raw, context, keywords, brand, competitorRefs, role) {
   } catch {
     throw draftError('模型没有返回可读取的 Listing 草稿。');
   }
-  if (!result || !Array.isArray(result.bullets) || result.bullets.length !== 5 ||
-      !Array.isArray(result.pending) || result.pending.length > 20) {
-    throw draftError('模型没有返回完整的五点和待确认项。');
+  if (!Array.isArray(result?.bullets) || result.bullets.length !== 5) {
+    throw draftError('模型必须返回 bullets 数组，恰好包含五条卖点。');
   }
-  const title = readText(result.title, limits.titlePart1);
+  const pending = skill ? result.pending ?? [] : result.pending;
+  if (!Array.isArray(pending) || pending.length > 20) throw draftError('模型返回的 pending 数组须为 0–20 条待确认事项。');
+  const title = readText(result.title, limits.titlePart1, { label: '主标题' });
   if (brand && !title.startsWith(brand.value + ' ')) throw draftError('模型草稿标题与确认的品牌不符。');
   const facts = selectReferences(result.factIds, context.facts, 'id');
   if (!facts.length || (brand && !facts.some(fact => fact.id === brand.id))) {
@@ -84,28 +87,69 @@ function parseDraft(raw, context, keywords, brand, competitorRefs, role) {
   }
   const selectedKeywords = selectReferences(result.keywordKeys, keywords, 'key');
   const competitorReferences = selectCompetitorReferences(result.competitorRefs ?? [], competitorRefs);
-  const highlights = readText(result.highlights, limits.titlePart2, { optional: true });
-  const requestedTerms = words(readText(result.searchTerms, limits.searchTerms, { optional: true, bytes: true }));
+  const fittedHighlights = skill && typeof result.highlights === 'string' && typeof result.zh?.highlights === 'string'
+    ? fitSkillHighlights(result.highlights, result.zh.highlights) : null;
+  const highlights = readText(fittedHighlights?.english ?? result.highlights, limits.titlePart2, { optional: true, label: '亮点段' });
+  const rawTerms = role === 'parent' ? '' :
+    readText(result.searchTerms, skill ? 720 : limits.searchTerms, { optional: true, bytes: true, label: '后台词' });
+  const requestedTerms = words(rawTerms);
   const allowedWords = new Set(selectedKeywords.flatMap(entry => words(entry.term)));
-  if (requestedTerms.some(word => !allowedWords.has(word))) {
+  if (!skill && requestedTerms.some(word => !allowedWords.has(word))) {
     throw draftError('模型草稿中的 Search Terms 包含未引用的词库用词。');
   }
   const titleWords = new Set(words(title + ' ' + highlights));
   const uniqueTerms = [...new Set(requestedTerms)]
     .filter(word => !titleWords.has(word) && !/^b0[a-z0-9]{8}$/u.test(word));
-  const searchTerms = readText(uniqueTerms.join(' '), limits.searchTerms, { optional: true, bytes: true });
+  let finalTerms = uniqueTerms;
+  let termNotes;
+  const supplement = scopedSkillSupplement(skill, context.scope);
+  if (skill && role !== 'parent') {
+    const reviewed = new Map(supplement?.entries.map(({ word, zh }) => [word, zh]));
+    const proposed = reviewed.size ? uniqueTerms.filter(word => reviewed.has(word)) : uniqueTerms;
+    const candidates = [...new Set([...proposed, ...reviewed.keys()])]
+      .filter(word => !titleWords.has(word) && /^[\p{Ll}\p{M}]+$/u.test(word));
+    const byWord = new Map();
+    for (const entry of [...selectedKeywords, ...keywords]) {
+      for (const word of words(entry.term)) if (!byWord.has(word)) byWord.set(word, entry);
+    }
+    const inLibrary = candidates.filter(word => byWord.has(word));
+    finalTerms = fitSkillSearchTerms([...inLibrary, ...candidates.filter(word => !byWord.has(word))]);
+    termNotes = finalTerms.map(word => {
+      const entry = byWord.get(word);
+      if (entry && !selectedKeywords.includes(entry)) selectedKeywords.push(entry);
+      return { word, zh: readText(reviewed.get(word) ?? result.termGlosses?.[word], 45, { label: `后台词 ${word} 的中文释义` }),
+        supplemental: !entry };
+    });
+  }
+  const searchTerms = readText(finalTerms.join(' '), limits.searchTerms, { optional: true, bytes: true });
   const translation = result.zh;
   if ((role !== 'single' || translation !== undefined) &&
       (!Array.isArray(translation?.bullets) || translation.bullets.length !== 5)) {
     throw draftError('模型没有返回完整的中文对照。');
   }
   const bullets = result.bullets.map((bullet, index) => ({
-    text: readText(bullet, limits.bullet),
-    ...(translation && { translation: readText(translation.bullets[index], 500) }),
+    text: readText(bullet, limits.bullet, { label: `第 ${index + 1} 条卖点` }),
+    ...(translation && { translation: readText(translation.bullets[index], 500, { label: `第 ${index + 1} 条卖点中文` }) }),
   }));
-  const descriptionHtml = readText(result.description, limits.descriptionHtml);
-  if (/<\/?[a-z][^>]*>/iu.test(descriptionHtml)) throw draftError('请使用纯文本商品描述。');
+  let descriptionHtml = readText(result.description, skill ? 4000 : limits.descriptionHtml, { label: '商品描述' });
+  let descriptionZh = translation && readText(translation.description, 3000, { label: '商品描述中文' });
+  if (skill) {
+    if (!descriptionZh || !bullets.every(bullet => /^[^:\n]+: .+[^.]$/u.test(bullet.text)) ||
+        highlights.split(',').length < 3 || highlights.split(',').length > 5) {
+      throw draftError('请返回符合 Skill 格式的亮点、五点和中文描述。');
+    }
+    const fitted = fitSkillDescription(descriptionHtml, descriptionZh);
+    descriptionHtml = fitted.english;
+    descriptionZh = fitted.chinese;
+    validateSkillDescription(descriptionHtml, descriptionZh);
+  } else if (/<\/?[a-z][^>]*>/iu.test(descriptionHtml)) {
+    throw draftError('请使用纯文本商品描述。');
+  }
   const copy = [title, highlights, ...bullets.map(bullet => bullet.text), descriptionHtml];
+  const excludedClaim = findUnverifiedClaim(
+    [...copy, searchTerms, translation?.title ?? '', fittedHighlights?.chinese ?? translation?.highlights ?? '',
+      ...(translation?.bullets ?? []), descriptionZh ?? ''].join(' '), supplement?.unverifiedClaims);
+  if (excludedClaim) throw draftError(`草稿仍出现待核实声明「${excludedClaim}」，请删除相关文案及译文。`);
   if (context.scope.country === 'UK' &&
       copy.some(value => /\b(?:pending (?:details|confirmation|verification)|details (?:not provided|to be confirmed)|(?:please |to )?check (?:the )?pending|to be (?:verified|confirmed))\b/iu.test(value))) {
     throw draftError('模型把内部待确认事项写入了买家文案，请重新生成。');
@@ -121,7 +165,8 @@ function parseDraft(raw, context, keywords, brand, competitorRefs, role) {
       productName: context.productName,
       site: context.scope.country,
       language: languages[context.scope.country],
-      plainText: true,
+      plainText: !skill,
+      ...(skill && { writingSkill: skill.sha256 }),
       variants: [{
         ...(role !== 'parent' && { sku: context.skuCode }),
         ...(size && { size }),
@@ -131,19 +176,20 @@ function parseDraft(raw, context, keywords, brand, competitorRefs, role) {
         bullets,
         descriptionHtml,
         searchTerms,
+        ...(termNotes && { termNotes }),
         ...(translation && {
-          titleZh: readText(translation.title, 250),
-          highlightsZh: readText(translation.highlights, 350, { optional: !highlights }),
-          descriptionZh: readText(translation.description, 3000),
+          titleZh: readText(translation.title, 250, { label: '主标题中文' }),
+          highlightsZh: readText(fittedHighlights?.chinese ?? translation.highlights, 350, { optional: !highlights, label: '亮点段中文' }),
+          descriptionZh,
         }),
       }],
     },
     evidence: { archive: context.archive, keywordRevision: context.keywordRevision, facts, keywords: selectedKeywords, competitorReferences },
-    pending: [...context.pending, ...result.pending.map(value => ({ kind: 'missing', text: readText(value, 250) }))],
+    pending: [...context.pending, ...pending.map(value => ({ kind: 'missing', text: readText(value, 250, { label: '待核实事项' }) }))],
   };
 }
 
-export function createListingGenerator(pool, complete, { readCompetitors } = {}) {
+export function createListingGenerator(pool, complete, { readCompetitors, writingSkill } = {}) {
   async function generateDraft(context, { unbranded, signal }, role) {
     const { scope } = context;
     const brand = context.facts.find(fact => fact.id === 'product.brand');
@@ -153,7 +199,10 @@ export function createListingGenerator(pool, complete, { readCompetitors } = {})
     if (!context.facts.some(fact => fact.id !== 'product.brand')) {
       throw new ListingContextError('请补充至少一项已确认的商品事实。', 409);
     }
-    const keywords = context.keywords.toSorted((a, b) => categoryOrder.indexOf(a.category) - categoryOrder.indexOf(b.category))
+    const supplement = scopedSkillSupplement(writingSkill, scope);
+    const excluded = supplement?.unverifiedClaims;
+    const keywords = context.keywords.filter(entry => !excluded?.length || !findUnverifiedClaim(entry.term, excluded))
+      .toSorted((a, b) => categoryOrder.indexOf(a.category) - categoryOrder.indexOf(b.category))
       .slice(0, 120);
     const competitorReport = role === 'parent' ? null : await readCompetitors?.(scope);
     const currentFacts = new Map(context.facts.map(({ id, label, value }) => [id, { label, value }]));
@@ -161,23 +210,44 @@ export function createListingGenerator(pool, complete, { readCompetitors } = {})
     const competitorRefs = competitorFindingReferences(competitorReport).filter((_reference, index) =>
       competitorReport.findings[index].factIds.every(id =>
         currentFacts.has(id) && originalFacts.has(id) && isDeepStrictEqual(currentFacts.get(id), originalFacts.get(id))));
-    const input = JSON.stringify({
+    const sourceFacts = context.facts.flatMap(({ id, label, value }) => {
+      if (typeof value !== 'string' || !excluded?.length) return [{ id, label, value }];
+      const usable = value.split(/[，；。;]/u).filter(part => !findUnverifiedClaim(part, excluded)).join('；').trim();
+      return usable ? [{ id, label, value: usable }] : [];
+    });
+    const source = {
       site: scope.country, language: languages[scope.country], productName: context.productName,
       brand: brand?.value ?? null, role, sku: role === 'parent' ? null : context.skuCode,
-      facts: context.facts.map(({ id, label, value }) => ({ id, label, value })),
+      facts: sourceFacts,
       keywords: keywords.map(({ key, term, category }) => ({ key, term, category })),
       competitorRefs: competitorRefs.map(({ id, dimension, action }) => ({ id, dimension, action })),
-    });
+      ...(writingSkill && { pending: context.pending.map(issue => issue.text) }),
+      ...(excluded?.length && { unverifiedClaims: excluded }),
+    };
+    const input = JSON.stringify(source);
     if (Buffer.byteLength(input) > maxInputBytes) {
       throw new ListingContextError('已确认资料过长，无法在一次请求中生成草稿。', 413);
     }
-    signal?.throwIfAborted();
-    const { raw, model } = await complete(system, input, signal);
-    signal?.throwIfAborted();
-    const draft = parseDraft(raw, context, keywords, brand, competitorRefs, role);
-    if (!brand) draft.pending = draft.pending.filter(issue => issue.kind !== 'brand');
-    return { scope, ...draft,
-      unbranded: !brand, model, generatedAt: new Date().toISOString() };
+    const instructions = writingSkill?.rules ?? system;
+    let correction = '';
+    let requestText = input;
+    for (let attempt = 1; ; attempt++) {
+      signal?.throwIfAborted();
+      const prompt = correction ? writingSkill.revisionRules + correction : instructions;
+      const { raw, model } = await complete(prompt, requestText, signal);
+      signal?.throwIfAborted();
+      try {
+        const draft = parseDraft(raw, context, keywords, brand, competitorRefs, role, writingSkill);
+        if (!brand) draft.pending = draft.pending.filter(issue => issue.kind !== 'brand');
+        return { scope, ...draft,
+          unbranded: !brand, model, generatedAt: new Date().toISOString() };
+      } catch (error) {
+        if (!writingSkill || attempt === 3 || !(error instanceof ListingContextError)) throw error;
+        correction = '\n上次草稿校验未通过，请修正并重新输出完整 JSON：' + error.message;
+        const revised = JSON.stringify({ ...source, previousDraft: raw });
+        requestText = Buffer.byteLength(revised) <= maxInputBytes ? revised : input;
+      }
+    }
   }
 
   return async function generate(scope, { unbranded = false, signal, family = false } = {}) {
@@ -193,18 +263,21 @@ export function createListingGenerator(pool, complete, { readCompetitors } = {})
     }
     const parent = await generateDraft({ ...primary, facts: sharedFacts, keywords: [], pending: [] }, options, 'parent');
     const children = [];
-    for (const context of contexts) {
-      try {
-        children.push(await generateDraft(context, options, 'child'));
-      } catch (error) {
-        if (error instanceof ListingContextError) {
-          throw new ListingContextError(`SKU ${context.skuCode}：${error.message}`, error.status);
-        }
-        throw error;
+    const batchSize = writingSkill ? 3 : 1;
+    for (let index = 0; index < contexts.length; index += batchSize) {
+      const batch = contexts.slice(index, index + batchSize);
+      const results = await Promise.allSettled(batch.map(context => generateDraft(context, options, 'child')));
+      for (const [position, result] of results.entries()) {
+        if (result.status === 'fulfilled') children.push(result.value);
+        else if (result.reason instanceof ListingContextError) {
+          throw new ListingContextError(`SKU ${batch[position].skuCode}：${result.reason.message}`, result.reason.status);
+        } else throw result.reason;
       }
     }
     const [draft, ...otherChildren] = children;
-    const overview = sharedFacts.find(fact => fact.id === 'product.description')?.value;
+    const overviewSource = sharedFacts.find(fact => fact.id === 'product.description')?.value;
+    const excluded = scopedSkillSupplement(writingSkill, scope)?.unverifiedClaims;
+    const overview = overviewSource && !findUnverifiedClaim(overviewSource, excluded) ? overviewSource : null;
     return {
       ...draft,
       document: { ...draft.document, parent: parent.document.variants[0],

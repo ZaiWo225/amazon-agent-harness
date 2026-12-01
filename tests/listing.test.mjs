@@ -6,12 +6,74 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { renderListingHTML } from '../src/listing-html.mjs';
 import { createListingStore, listingHandler } from '../src/listing-store.mjs';
+import { findUnverifiedClaim, fitSkillDescription, fitSkillHighlights, fitSkillSearchTerms,
+  scopedSkillSupplement, validateSkillDescription } from '../src/listing-writing-skill.mjs';
 
 const sample = title => ({
   demo: true, productName: 'Example', site: 'UK', language: 'English', parentTitle: 'Example parent',
   variants: [{ sku: 'DEMO-GY-20', color: 'Grey', size: 'Example size', titlePart1: title,
     bullets: Array.from({ length: 5 }, (_, i) => ({ text: `Example ${i + 1}` })),
     descriptionHtml: '<p>Example description</p>', searchTerms: '中文' }],
+});
+
+test('Skill report keeps source, bilingual preview and grouped bullet fields independently copyable', () => {
+  const listing = sample('Example Small');
+  listing.writingSkill = 'local-skill-hash';
+  const [variant] = listing.variants;
+  variant.descriptionHtml = Array.from({ length: 6 }, (_, i) => `<b>Heading ${i + 1}</b><br>${'Practical product information. '.repeat(7)}`).join('<br><br>');
+  variant.descriptionZh = Array.from({ length: 6 }, (_, i) => `<b>标题 ${i + 1}</b><br>商品资料`).join('<br><br>');
+  variant.searchTerms = 'entry';
+  variant.termNotes = [{ word: 'entry', zh: '入口', supplemental: true }];
+  validateSkillDescription(variant.descriptionHtml, variant.descriptionZh);
+  assert.throws(() => validateSkillDescription(variant.descriptionHtml.replace('<b>', '<b onclick=x>'), variant.descriptionZh), /受限 HTML/);
+  assert.throws(() => validateSkillDescription(variant.descriptionHtml, 'One paragraph'), /六段/);
+  const html = renderListingHTML(listing);
+  assert.match(html, /整组五点[\s\S]*Example 1\nExample 2\nExample 3\nExample 4\nExample 5/u);
+  assert.equal((html.match(/class="desc-pair"/g) ?? []).length, 6);
+  assert.match(html, /&lt;b&gt;Heading 1&lt;\/b&gt;[\s\S]*<b>Heading 1<\/b>/u);
+  assert.match(html, /entry（入口 · 补充词）/u);
+});
+
+test('Skill search terms fit the UTF-8 band from ordered candidates', () => {
+  const candidates = Array.from({ length: 30 }, (_, i) => 'moté' + String.fromCharCode(97 + i));
+  const safe = candidates.map((term, index) => term + 'exemple' + (index % 2 ? 's' : ''));
+  const chosen = fitSkillSearchTerms(safe);
+  assert.ok(Buffer.byteLength(chosen.join(' ')) >= 230 && Buffer.byteLength(chosen.join(' ')) <= 240);
+  assert.deepEqual(chosen, safe.filter(term => chosen.includes(term)));
+  assert.throws(() => fitSkillSearchTerms(['plancher', 'entrée']), /不足 230/u);
+});
+
+test('Skill description can shorten aligned usage text while keeping six sections and specifications', () => {
+  const section = '<b>Practical notes</b><br>' + 'Example product information to check before use. '.repeat(5);
+  const en = [section, section,
+    '<b>Usage</b><br>Check the fit before you leave the ramp in place. ' +
+    'Consider everyday use and check the approach for clear space. '.repeat(10),
+    section, section, section].join('<br><br>');
+  const zh = ['产品概述', '特点', '<b>场景</b><br>确认合适。' + '核对通行空间。'.repeat(10),
+    '规格', '适配', '包装'].join('<br><br>');
+  const fitted = fitSkillDescription(en, zh);
+  validateSkillDescription(fitted.english, fitted.chinese);
+  assert.ok(fitted.english.length < en.length);
+  assert.ok(fitted.chinese.length < zh.length);
+  assert.equal(fitted.english.split('<br><br>')[3], section);
+  assert.equal(fitted.chinese.split('<br><br>')[3], '规格');
+});
+
+test('Skill highlights shorten overlong bilingual groups together', () => {
+  const first = ['Ribbed rubber finish', 'For low changes in floor height', 'Suitable for slim thresholds'];
+  const extended = first.concat('Long additional information about planning the position');
+  assert.deepEqual(fitSkillHighlights(extended.join(', '), '条纹表面，低高差，窄门槛，摆放提示'), {
+    english: first.join(', '), chinese: '条纹表面，低高差，窄门槛',
+  });
+});
+
+test('Unconfirmed terms are matched across word separators within the configured product and site', () => {
+  const supplemental = { workspace: 'w', product: 'p', country: 'UK', unverifiedClaims: ['self adhesive', '胶贴'] };
+  assert.equal(scopedSkillSupplement({ supplemental }, supplemental), supplemental);
+  assert.equal(scopedSkillSupplement({ supplemental }, { ...supplemental, country: 'DE' }), null);
+  assert.equal(findUnverifiedClaim('Self-adhesive strip', supplemental.unverifiedClaims), 'self adhesive');
+  assert.equal(findUnverifiedClaim('配双面胶贴', supplemental.unverifiedClaims), '胶贴');
+  assert.equal(findUnverifiedClaim('Rubber ramp', supplemental.unverifiedClaims), undefined);
 });
 
 test('family HTML renders independent bilingual fields and keeps review notes separate', () => {

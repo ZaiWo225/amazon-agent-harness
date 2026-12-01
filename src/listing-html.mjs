@@ -13,21 +13,32 @@ ${count ? `<div class="meta">${escape(count)}</div>` : ''}</div>`;
 
 function renderCopy(variant, listing, parent = false) {
   const description = String(variant.descriptionHtml ?? '');
+  const safeHTML = value => escape(value).replace(/&lt;(\/?)(b|strong|br|p|ul|ol|li|h3|h4)\s*\/?&gt;/gi,
+    (_match, closing, tag) => '<' + closing + tag.toLowerCase() + '>');
+  const paragraphs = description.split('<br><br>');
+  const translatedParagraphs = (variant.descriptionZh ?? '').split('<br><br>');
+  const bilingual = paragraphs.map((paragraph, index) => `<div class="desc-pair"><div lang="en-GB">${safeHTML(paragraph)}</div>
+<div class="zh" lang="zh-CN">${safeHTML(translatedParagraphs[index])}</div></div>`).join('');
   const descriptionFields = listing.plainText
     ? renderField('Product Description', description, variant.descriptionZh)
-    : renderField('HTML 源码', description, variant.descriptionZh) +
-      '<h4>渲染预览</h4><div class="rendered">' +
-      escape(description).replace(/&lt;(\/?)(b|strong|br|p|ul|ol|li|h3|h4)\s*\/?&gt;/gi,
-        (_match, closing, tag) => '<' + closing + tag.toLowerCase() + '>') + '</div>';
+    : renderField('HTML 源码', description, listing.writingSkill ? '' : variant.descriptionZh,
+      listing.writingSkill ? `含标签 ${length(description)} 字符 · 去标签 ${length(description.replace(/<[^>]*>/g, ''))} 字符` : undefined) +
+      '<h4>渲染预览</h4><div class="rendered">' + (listing.writingSkill ? bilingual : safeHTML(description)) + '</div>';
+  const bullets = variant.bullets ?? [];
+  const allBullets = listing.writingSkill ? renderField('整组五点', bullets.map(bullet => bullet.text).join('\n'), '', '') : '';
+  const termsNotes = (variant.termNotes ?? []).map(({ word, zh, supplemental }) =>
+    `${escape(word)}（${escape(zh)}${supplemental ? ' · 补充词' : ''}）`).join(' · ');
   return `<div class="card">
 <h3>标题与亮点</h3>
 ${renderField('Item Name', variant.titlePart1, variant.titleZh)}
 ${renderField('Item Highlights', variant.titlePart2, variant.highlightsZh)}
 <h3>五点描述</h3>
-${(variant.bullets ?? []).map((bullet, index) => renderField('Bullet ' + (index + 1), bullet.text, bullet.translation)).join('')}
+${allBullets}
+${bullets.map((bullet, index) => renderField('Bullet ' + (index + 1), bullet.text, bullet.translation)).join('')}
 <h3>商品描述</h3>
 ${descriptionFields}
-${parent ? '' : '<h3>后台搜索词</h3>' + renderField('Search Terms', variant.searchTerms, '', 'UTF-8 ' + bytes(variant.searchTerms) + ' 字节')}
+${parent ? '' : '<h3>后台搜索词</h3>' + renderField('Search Terms', variant.searchTerms, '', 'UTF-8 ' + bytes(variant.searchTerms) + ' 字节') +
+  (termsNotes ? '<p class="zh">' + termsNotes + '</p>' : '')}
 </div>`;
 }
 
@@ -52,7 +63,7 @@ ${renderCopy(variant, listing)}</section>`).join('');
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>${escape(product)} · ${escape(site)} Listing</title><style>
 :root{--brand:#ff9900;--navy:#232f3e;--line:#e5e9f0;--sub:#687280}*{box-sizing:border-box}body{margin:0;background:#f6f8fb;color:#1a1a1a;font:14px/1.7 'Segoe UI','Microsoft YaHei',sans-serif}.wrap{max-width:1100px;margin:auto;padding:26px 20px 65px}.hero{background:linear-gradient(135deg,#232f3e,#1a3a5f);color:white;padding:26px 28px;border-radius:16px}.hero h1{font-size:24px;margin:0 0 8px}.hero p{margin:0;color:#ced9e7}.badges{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}.badge{border:1px solid #ffffff44;border-radius:20px;padding:3px 12px;font-size:12px}.sec{display:flex;gap:10px;align-items:center;margin:35px 0 16px;font-size:20px}.n{background:var(--brand);color:#fff;border-radius:8px;width:30px;height:30px;display:inline-grid;place-items:center;font-size:15px}.card{background:white;border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin-bottom:18px}.desc,.meta,small{color:var(--sub);font-size:12px}.meta{margin-top:8px}.field{background:#fafaf6;border:1px dashed var(--line);padding:12px 15px;border-radius:10px;margin:12px 0}.frow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:7px}.flabel{font-size:12px;font-weight:650;color:var(--navy);background:#eef2f9;padding:1px 8px;border-radius:6px}button{background:var(--navy);color:white;border:0;border-radius:7px;padding:5px 13px;font-size:12px;cursor:pointer}button:hover{background:var(--brand);color:#111}.copy-value{white-space:pre-wrap;overflow-wrap:anywhere}.zh{background:#fff8e6;color:#8a6d2b;padding:7px 10px;border-radius:6px;font-size:13px;margin-top:8px}.bullet{border-left:4px solid var(--brand);padding:12px 14px;margin:12px 0;border-radius:7px;background:#fdfefe}h3{font-size:16px;color:var(--navy);margin:24px 0 10px}h4{font-size:14px;margin:17px 0 8px}.note{background:#f4f6fb;padding:12px 15px;white-space:pre-wrap;border:1px solid var(--line);border-radius:8px}.source-wrap{background:#0f172a;color:#d6e4ff;border-radius:10px;padding:14px 18px}.source-wrap pre{font:12px/1.8 Consolas,monospace;margin:0}.rendered{border:1px solid var(--line);border-radius:10px;padding:18px 22px;overflow-wrap:anywhere}.terms{background:#f4fdf7;border:1px solid #cfeedb;border-radius:10px;padding:14px 16px}.terms .copy-value{font-family:Consolas,monospace}.colorhead{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:2px solid var(--line);margin:26px 0 14px}.colorhead h2{font-size:18px}table{width:100%;border-collapse:collapse;font-size:13px}td,th{border:1px solid var(--line);padding:9px 11px;text-align:left;overflow-wrap:anywhere}th{background:#f0f4f9}.links{display:flex;gap:8px;flex-wrap:wrap}.links a{color:#35577a;background:#edf1f7;padding:4px 9px;border-radius:5px;text-decoration:none}footer{font-size:12px;color:var(--sub);margin-top:32px}@media(max-width:600px){.wrap{padding:14px 12px}.hero{padding:20px}.hero h1{font-size:20px}.card{padding:16px 14px}}
-</style></head><body><main class="wrap">
+.desc-pair{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:10px 0;border-bottom:1px solid var(--line)}.desc-pair .zh{margin:0}@media(max-width:640px){.desc-pair{grid-template-columns:1fr}}</style></head><body><main class="wrap">
 <header class="hero"><h1>${escape(product)} — ${escape(site)} Listing</h1><p>${escape(listing.language || '')} · ${variants.length} 个 SKU${listing.demo ? ' · 示例文案' : ''}</p></header>
 <h2 class="sec">产品概述与变体结构</h2>
 <div class="card">${listing.overview ? `<p>${escape(listing.overview)}</p>` : ''}

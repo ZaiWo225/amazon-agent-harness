@@ -7,7 +7,9 @@ function structuredCallControls(controls, model) {
   return { ...controls, reasoningEffort: 'low' };
 }
 
-export function harnessTextCompletion(ctx, { maxTokens = 6_000, maxOutputBytes = 24_000, timeoutMs = 90_000 } = {}) {
+export function harnessTextCompletion(ctx, {
+  maxTokens = 6_000, maxOutputBytes = 24_000, timeoutMs = 90_000, direct = false,
+} = {}) {
   return async (system, input, requestSignal) => {
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = requestSignal ? AbortSignal.any([requestSignal, deadline]) : deadline;
@@ -15,7 +17,12 @@ export function harnessTextCompletion(ctx, { maxTokens = 6_000, maxOutputBytes =
     let finish;
     try {
       const selection = ctx.agentDefaultModel.currentSelection();
-      const call = await ctx.llm.prepareCall({ ...selection, maxTokens }, signal, structuredCallControls);
+      const call = await ctx.llm.prepareCall({ ...selection, maxTokens }, signal, (controls, model) => {
+        if (direct && model.reasoning?.efforts.some(effort => effort.id === 'off')) {
+          return { ...controls, reasoningEffort: 'off' };
+        }
+        return structuredCallControls(controls, model);
+      });
       for await (const chunk of call.stream({ ...call.config, signal, system,
         messages: [{ role: 'user', content: [{ type: 'text', text: input }] }],
       })) {

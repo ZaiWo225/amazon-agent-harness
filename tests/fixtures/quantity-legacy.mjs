@@ -17,6 +17,7 @@ export async function createQuantityFixture(root, legacyApp) {
     source_manifest: [{ evidence: 'preserved' }] };
   const crossArchive = { schema: 'product-intake/v1', product_id: 'p2',
     product: { brand: 'Example Brand', description: 'Unconfirmed description',
+      evidence: [{ asset_id: 'competitor', locator: 'line 9' }],
       field_confirmations: { brand: { source: 'user' } } },
     skus: [{ id: 's2', code: 'TARGET', pack_quantity: 5, size: 'M', color: 'green',
       manual_confirmation: { source: 'user' } }],

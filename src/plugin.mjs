@@ -15,6 +15,7 @@ import { createAdArchitecture } from './ad-architecture.mjs';
 import { createImagePlanning } from './image-planning.mjs';
 import { skuWorkflowHandler } from './sku-workflow-reports.mjs';
 import { createProductListingStore, productListingsHandler } from './product-listings.mjs';
+import { loadListingWritingSkill } from './listing-writing-skill.mjs';
 
 export const name = 'amazon-p0-synthetic';
 export const inject = ['tools', 'webServer', 'connection', 'commands', 'systemPrompt', 'llm', 'agentDefaultModel'];
@@ -28,9 +29,13 @@ export async function apply(ctx) {
     registerQuantityCommand(ctx, pool);
     registerQuantityChat(ctx, pool);
     const listings = createProductListingStore(pool);
-    const complete = harnessTextCompletion(ctx);
     const competitors = createCompetitorAnalysis(pool, harnessTextCompletion(ctx, { maxTokens: 10_000 }));
-    const generateListing = createListingGenerator(pool, complete, { readCompetitors: competitors.read });
+    const writingSkill = process.env.AMAZON_LISTING_SKILL_FILE &&
+      await loadListingWritingSkill(process.env.AMAZON_LISTING_SKILL_FILE, process.env.AMAZON_LISTING_SKILL_TERMS_FILE);
+    const complete = harnessTextCompletion(ctx, writingSkill ? {
+      maxTokens: 12_000, maxOutputBytes: 32_000, timeoutMs: 120_000, direct: true,
+    } : undefined);
+    const generateListing = createListingGenerator(pool, complete, { readCompetitors: competitors.read, writingSkill });
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/competitor-analysis', methods: ['GET', 'POST'], requestBody: 'buffered',
       fetch: competitorAnalysisHandler(competitors),

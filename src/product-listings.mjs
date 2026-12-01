@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { ListingContextError, readListingTarget } from './listing-context.mjs';
 import { renderListingHTML } from './listing-html.mjs';
+import { validateSkillDescription } from './listing-writing-skill.mjs';
 import { transaction } from './postgres-products.mjs';
 
 const scopeWhere = 'WHERE workspace_id=$1 AND product_id=$2 AND sku_id=$3 AND country=$4';
@@ -39,6 +40,8 @@ function editDocument(original, variant, brand) {
   for (const [key, translation] of [['titlePart1', 'titleZh'], ['titlePart2', 'highlightsZh'], ['descriptionHtml', 'descriptionZh']]) {
     if (edited[key] !== source[key]) delete edited[translation];
   }
+  if (original.writingSkill) validateSkillDescription(edited.descriptionHtml, edited.descriptionZh, 400);
+  if (edited.searchTerms !== source.searchTerms) delete edited.termNotes;
   return { ...original, variants: [edited, ...siblings] };
 }
 

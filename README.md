@@ -14,6 +14,10 @@
 
 多 SKU 商品可选择「生成整款 Listing」。同一份 HTML 包含父体共用文案、各子体的文案与上架前待确认项，支持中英对照逐字段复制及下载。整款版本保存在发起的 SKU 和站点，编辑区可修改该 SKU 的文案。
 
+整款生成支持 2–12 个 SKU。需要使用原工作台的 Listing 写作规则时，在启动环境中将 `AMAZON_LISTING_SKILL_FILE` 指向本机 `amazon-listing-writer/SKILL.md`。启动时还会读取同级的资料采集及欧洲站本地化 Skill。该模式生成六段受限 HTML 描述，展示中英对照、五点整组复制及后台词逐词说明，并记录写作 Skill 的 SHA-256。
+
+词库需要补充时，可设置 `AMAZON_LISTING_SKILL_TERMS_FILE` 指向本地 JSON。文件含目标 `workspace`、`product`、`country` 及已核对的 `entries: [{word, zh}]`，也可记录 `unverifiedClaims` 字符串数组供生成时排除待核实声明。规则仅应用于匹配的商品和站点。原词库中的词优先，库外词标为补充词。
+
 在同一 SKU 行点击「打开竞品分析」，选择站点，录入竞品链接和页面摘录，可生成带原文引用的对比和差异化建议。见 [竞品分析操作](docs/DELIVERY.md#商品页竞品分析)。
 
 在 SKU 行点击「打开广告架构」，可按站点词库、Listing 和竞品证据生成 Sponsored Products 方案。见 [广告架构操作](docs/DELIVERY.md#商品页广告架构)。
