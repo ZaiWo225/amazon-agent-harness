@@ -22,17 +22,35 @@ function field(value, key, optional = false) {
 }
 
 function editDocument(original, variant, brand) {
-  const sku = original.variants[0].sku;
+  const [source, ...siblings] = original.variants;
   if (!variant || !Array.isArray(variant.bullets) || variant.bullets.length !== 5) fail('请填写五点描述。');
   const titlePart1 = field(variant.titlePart1, 'titlePart1');
   if (brand && !titlePart1.startsWith(brand.value + ' ')) fail('主标题须以已确认品牌开头。');
-  return { ...original, variants: [{
-    sku, titlePart1,
+  const edited = {
+    ...source, titlePart1,
     titlePart2: field(variant.titlePart2, 'titlePart2', true),
-    bullets: variant.bullets.map(bullet => ({ text: field(bullet?.text, 'bullet') })),
+    bullets: variant.bullets.map((bullet, index) => {
+      const text = field(bullet?.text, 'bullet');
+      return text === source.bullets[index].text ? source.bullets[index] : { text };
+    }),
     descriptionHtml: field(variant.descriptionHtml, 'descriptionHtml'),
     searchTerms: field(variant.searchTerms, 'searchTerms', true),
-  }] };
+  };
+  for (const [key, translation] of [['titlePart1', 'titleZh'], ['titlePart2', 'highlightsZh'], ['descriptionHtml', 'descriptionZh']]) {
+    if (edited[key] !== source[key]) delete edited[translation];
+  }
+  return { ...original, variants: [edited, ...siblings] };
+}
+
+function renderDraft(document, source) {
+  const issues = (pending = []) => pending.map(issue => issue.text);
+  const review = [{ label: document.variants[0].sku, items: issues(source.pending) }];
+  if (source.familyEvidence) {
+    review.unshift({ label: '父体', items: issues(source.familyEvidence.parent.pending) });
+    source.familyEvidence.siblings.forEach((sibling, index) =>
+      review.push({ label: document.variants[index + 1].sku, items: issues(sibling.pending) }));
+  }
+  return renderListingHTML({ ...document, review });
 }
 
 async function versions(db, scope, lock = false) {
@@ -80,7 +98,7 @@ export function createProductListingStore(pool) {
         if (!source) fail('该草稿已更新，请重新打开 Listing。', 409);
         const brand = source.evidence.facts.find(fact => fact.id === 'product.brand');
         const document = editDocument(source.document, variant, brand);
-        if (!saving) return { html: renderListingHTML(document) };
+        if (!saving) return { html: renderDraft(document, source) };
         if (current?.version === saveId) {
           if (current.generationId !== generationId || !isDeepStrictEqual(current.document, document)) {
             fail('该保存标识已用于另一份文案。', 409);

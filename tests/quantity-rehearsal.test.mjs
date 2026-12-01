@@ -112,6 +112,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await checkInitialArchive(pool);
       await checkPartialArchive(pool);
       assert.equal((await importLegacy(pool, bundle)).replay, true);
+      await checkListingFamily(pool);
     } finally {
       if (pool) await pool.end();
       try {
@@ -230,6 +231,8 @@ async function checkListingGeneration(pool) {
   assert.equal((await route(makeRequest(scope))).status, 502);
   result = { ...output, description: 'Compare with B0SYNTH001.' };
   assert.equal((await route(makeRequest(scope))).status, 502);
+  result = { ...output, description: 'Please check the pending details before purchase.' };
+  assert.equal((await route(makeRequest(scope))).status, 502);
   result = { ...output, competitorRefs: [] };
   const stale = createListingGenerator(pool, complete, {
     readCompetitors: async () => ({ ...competitorReport,
@@ -242,6 +245,47 @@ async function checkListingGeneration(pool) {
   assert.equal(unbranded.status, 200);
   assert.equal((await unbranded.json()).unbranded, true);
   await checkListingVersions(pool, draft);
+}
+
+async function checkListingFamily(pool) {
+  await pool.query(`INSERT INTO amazon_quantity.skus (legacy_row_order, id, product_id, code, name, attributes)
+    SELECT max(legacy_row_order) + 1, 'family-sibling', 'p2', 'OTHER', 'Sibling', '{}' FROM amazon_quantity.skus`);
+  const calls = [];
+  const generate = createListingGenerator(pool, async (_system, input) => {
+    const prompt = JSON.parse(input);
+    calls.push(prompt);
+    return { model: { name: 'test' }, raw: JSON.stringify({
+      title: 'Example Brand Aluminium Product' + (prompt.sku ? ' ' + prompt.sku : ''),
+      highlights: 'Flexible use', bullets: ['One', 'Two', 'Three', 'Four', 'Five'],
+      description: 'An aluminium product.\n\nSecond paragraph.', searchTerms: '',
+      zh: { title: '标题', highlights: '亮点', bullets: ['一', '二', '三', '四', '五'], description: '描述' },
+      factIds: ['product.brand', 'common_facts[0]'], keywordKeys: [], pending: ['待补充资料'],
+    }) };
+  });
+  const scope = { workspace: 'w2', product: 'p2', sku: 'family-sibling', country: 'UK' };
+  await assert.rejects(generate({ ...scope, workspace: 'w' }, { family: true }), { status: 404 });
+  const draft = await generate(scope, { family: true });
+  assert.deepEqual(calls.map(call => [call.role, call.sku]), [['parent', null], ['child', 'OTHER'], ['child', 'TARGET']]);
+  assert.deepEqual(calls[0].facts.map(fact => fact.id), ['product.brand', 'common_facts[0]']);
+  assert.equal(calls[0].keywords.length, 0);
+  assert.ok(calls[1].facts.some(fact => fact.value === '90 cm'));
+  assert.ok(calls[2].facts.some(fact => fact.value === 'M'));
+  assert.ok(!calls[2].facts.some(fact => fact.value === '90 cm'));
+  const store = createProductListingStore(pool);
+  const before = await store.read({ ...scope, sku: 's2' });
+  const candidate = await store.recordCandidate(draft);
+  const [primary, sibling] = draft.document.variants;
+  const edit = { generationId: candidate.generationId, variant: { ...primary, titlePart1: 'Example Brand Edited' } };
+  const { html } = await store.edit(scope, { ...edit, action: 'preview' });
+  assert.match(html, /父体通用标题与文案/);
+  assert.match(html, /子体 · TARGET/);
+  assert.match(html, /上架前待确认/);
+  const saved = await store.edit(scope, { ...edit, action: 'save', saveId: randomUUID(), expectedVersion: null });
+  assert.equal(saved.document.variants[0].titleZh, undefined);
+  assert.equal(saved.document.variants[0].highlightsZh, '亮点');
+  assert.deepEqual(saved.document.variants[1], sibling);
+  assert.deepEqual(saved.document.parent, draft.document.parent);
+  assert.deepEqual(await store.read({ ...scope, sku: 's2' }), before);
 }
 
 async function checkListingVersions(pool, draft) {

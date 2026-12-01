@@ -8,10 +8,29 @@ import { renderListingHTML } from '../src/listing-html.mjs';
 import { createListingStore, listingHandler } from '../src/listing-store.mjs';
 
 const sample = title => ({
-  demo: true, productName: 'Example', site: 'UK', language: 'English',
+  demo: true, productName: 'Example', site: 'UK', language: 'English', parentTitle: 'Example parent',
   variants: [{ sku: 'DEMO-GY-20', color: 'Grey', size: 'Example size', titlePart1: title,
     bullets: Array.from({ length: 5 }, (_, i) => ({ text: `Example ${i + 1}` })),
     descriptionHtml: '<p>Example description</p>', searchTerms: '中文' }],
+});
+
+test('family HTML renders independent bilingual fields and keeps review notes separate', () => {
+  const listing = sample('Example XL');
+  const [primary] = listing.variants;
+  listing.plainText = true;
+  listing.parent = { ...primary, titlePart1: 'Example family', searchTerms: 'private-parent-terms' };
+  listing.variants = [
+    { ...primary, titleZh: '大号', titlePart2: 'Large size', highlightsZh: '宽面',
+      descriptionHtml: 'Paragraph one.\n\nParagraph two.', descriptionZh: '描述对照' },
+    { ...primary, sku: 'DEMO-S', titlePart1: 'Example S', titleZh: '小号' },
+  ];
+  listing.review = [{ label: 'DEMO-S', items: ['待确认 <配件>'] }];
+  const html = renderListingHTML(listing);
+  assert.match(html, /href="#parent".*href="#sku-0".*href="#sku-1"/u);
+  assert.match(html, /Item Name[\s\S]*Example XL[\s\S]*大号[\s\S]*Item Highlights[\s\S]*Large size/u);
+  assert.match(html, /Product Description[\s\S]*Paragraph one\.\n\nParagraph two\./u);
+  assert.match(html, /上架前待确认[\s\S]*待确认 &lt;配件&gt;/u);
+  assert.doesNotMatch(html, /private-parent-terms|复制 HTML/u);
 });
 
 test('standalone HTML follows reference structure and escapes untrusted content', () => {

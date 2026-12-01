@@ -84,34 +84,54 @@ function readArchiveFacts(archive, { sku }, target, reference) {
   return facts;
 }
 
-export function readListingContext(pool, scope, { includeAllKeywords = false } = {}) {
+async function readContext(db, scope, includeAllKeywords) {
   const { workspace, product, sku, country } = scope;
+  const target = await readListingTarget(db, scope);
+  const snapshot = await readProductArchive(db, 'amazon_quantity', workspace, product, { includeArtifactId: true });
+  const [current] = snapshot.versions;
+  if (current?.content === null) throw new ListingContextError('档案过大，无法读取写作资料。', 409);
+  const archive = current ? JSON.parse(current.content) : {};
+  const reference = current ? { kind: 'archive', artifactId: snapshot.artifactId, version: current.version } : null;
+  const facts = readArchiveFacts(archive, scope, target, reference);
+  if (target.pack_quantity != null) {
+    facts.push({ id: 'sku.pack_quantity', label: '每包装数量', value: target.pack_quantity,
+      source: { kind: 'sku-fact', skuId: sku, source: target.source, revision: target.revision } });
+  }
+
+  const library = await readSiteKeywords(db, scope, snapshot);
+  const keywords = includeAllKeywords ? library.entries :
+    library.entries.filter(entry => !['negative', 'competitor'].includes(entry.category));
+  const pending = records(archive.issues)
+    .filter(row => inScope(row, target.sku_code) && present(row.text))
+    .map(({ kind, text }) => ({ kind, text }));
+  if (!facts.some(fact => fact.id === 'product.brand')) pending.push({ kind: 'brand', text: '确认品牌名称或是否允许无品牌写作。' });
+  if (!facts.length) pending.push({ kind: 'missing', text: '补充此 SKU 的已确认商品事实。' });
+  if (!keywords.length) pending.push({ kind: 'missing', text: '补充该站点可供文案使用的关键词。' });
+
+  return { scope: { workspace, product, sku, country }, productName: target.product_name, skuCode: target.sku_code,
+    archive: reference, facts, keywordRevision: library.revision, keywords, pending };
+}
+
+export function readListingContext(pool, scope, { includeAllKeywords = false } = {}) {
   return transaction(pool, async db => {
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-    const target = await readListingTarget(db, scope);
-    const snapshot = await readProductArchive(db, 'amazon_quantity', workspace, product, { includeArtifactId: true });
-    const [current] = snapshot.versions;
-    if (current?.content === null) throw new ListingContextError('档案过大，无法读取写作资料。', 409);
-    const archive = current ? JSON.parse(current.content) : {};
-    const reference = current ? { kind: 'archive', artifactId: snapshot.artifactId, version: current.version } : null;
-    const facts = readArchiveFacts(archive, scope, target, reference);
-    if (target.pack_quantity != null) {
-      facts.push({ id: 'sku.pack_quantity', label: '每包装数量', value: target.pack_quantity,
-        source: { kind: 'sku-fact', skuId: sku, source: target.source, revision: target.revision } });
-    }
+    return readContext(db, scope, includeAllKeywords);
+  });
+}
 
-    const library = await readSiteKeywords(db, scope, snapshot);
-    const keywords = includeAllKeywords ? library.entries :
-      library.entries.filter(entry => !['negative', 'competitor'].includes(entry.category));
-    const pending = records(archive.issues)
-      .filter(row => inScope(row, target.sku_code) && present(row.text))
-      .map(({ kind, text }) => ({ kind, text }));
-    if (!facts.some(fact => fact.id === 'product.brand')) pending.push({ kind: 'brand', text: '确认品牌名称或是否允许无品牌写作。' });
-    if (!facts.length) pending.push({ kind: 'missing', text: '补充此 SKU 的已确认商品事实。' });
-    if (!keywords.length) pending.push({ kind: 'missing', text: '补充该站点可供文案使用的关键词。' });
-
-    return { scope: { workspace, product, sku, country }, productName: target.product_name, skuCode: target.sku_code,
-      archive: reference, facts, keywordRevision: library.revision, keywords, pending };
+export function readListingFamily(pool, scope) {
+  return transaction(pool, async db => {
+    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+    const primary = await readContext(db, scope, false);
+    const { rows } = await db.query(`
+      SELECT id FROM amazon_quantity.skus s WHERE product_id = $1 AND id <> $2
+      AND NOT EXISTS (SELECT 1 FROM amazon_quantity.management_trash t
+        WHERE t.kind = 'sku' AND t.entity_id = s.id)
+      ORDER BY code, id LIMIT 8`, [scope.product, scope.sku]);
+    if (rows.length > 7) throw new ListingContextError('整款 Listing 最多支持 8 个有效 SKU。', 409);
+    const contexts = [primary];
+    for (const row of rows) contexts.push(await readContext(db, { ...scope, sku: row.id }, false));
+    return contexts;
   });
 }
 

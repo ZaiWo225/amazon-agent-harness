@@ -12,6 +12,8 @@
 
 在演练产品的 SKU 行点击「打开 Listing」，选择站点后可生成和编辑待审文案，预览 HTML，并将当前版和上一版保存在 PostgreSQL。示例文案仍可通过原有入口下载独立 HTML。见 [Listing 操作与验收](docs/DELIVERY.md#商品页-listing)。
 
+多 SKU 商品可选择「生成整款 Listing」。同一份 HTML 包含父体共用文案、各子体的文案与上架前待确认项，支持中英对照逐字段复制及下载。整款版本保存在发起的 SKU 和站点，编辑区可修改该 SKU 的文案。
+
 在同一 SKU 行点击「打开竞品分析」，选择站点，录入竞品链接和页面摘录，可生成带原文引用的对比和差异化建议。见 [竞品分析操作](docs/DELIVERY.md#商品页竞品分析)。
 
 在 SKU 行点击「打开广告架构」，可按站点词库、Listing 和竞品证据生成 Sponsored Products 方案。见 [广告架构操作](docs/DELIVERY.md#商品页广告架构)。

@@ -281,14 +281,20 @@ window.__ModuleLoader__.load({
         setError('');
         setMessage('');
         try {
-          if (action === 'generate') {
-            const draft = await commerceRequest('/api/commerce/listing-generate', { ...scope, unbranded }, signal);
+          if (action === 'generate' || action === 'generate-family') {
+            const family = action === 'generate-family';
+            const draft = await commerceRequest('/api/commerce/listing-generate', { ...scope, unbranded, family }, signal);
             if (signal.aborted) return;
             setVersions({ ...versions, candidate: draft });
             select(draft);
-            setMessage('已生成待审草稿。');
+            setMessage(family ? '已生成父体与各子体的待审草稿。' : '已生成待审草稿。');
+            if (family) {
+              const result = await commerceRequest(path, { action: 'preview', generationId: draft.generationId,
+                variant: draft.document.variants[0] }, signal);
+              if (!signal.aborted) setHtml(result.html);
+            }
           } else {
-            const payload = { action, generationId: entry.generationId, variant };
+            const payload = { action: action === 'download' ? 'preview' : action, generationId: entry.generationId, variant };
             if (action === 'save') {
               payload.expectedVersion = versions.current?.version ?? null;
               const key = JSON.stringify(payload);
@@ -299,6 +305,13 @@ window.__ModuleLoader__.load({
             if (signal.aborted) return;
             if (action === 'preview') {
               setHtml(result.html);
+            } else if (action === 'download') {
+              const url = URL.createObjectURL(new Blob([result.html], { type: 'text/html;charset=utf-8' }));
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = `Listing-${entry.document.parent ? 'Family' : variant.sku}-${country}.html`;
+              link.click();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
             } else {
               const previous = result.version === versions.current?.version ? versions.previous : versions.current;
               const candidate = versions.candidate?.generationId === result.generationId ? null : versions.candidate;
@@ -334,6 +347,7 @@ window.__ModuleLoader__.load({
           onChange: event => setUnbranded(event.target.checked) }), '已确认无品牌，允许按无品牌写作'),
         h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
           action('生成 Listing 草稿', () => perform('generate'), !context || (missingBrand && !unbranded)),
+          action('生成整款 Listing', () => perform('generate-family'), !context || (missingBrand && !unbranded)),
           versions?.candidate && entry?.generationId !== versions.candidate.generationId &&
             action('打开待审草稿', () => select(versions.candidate)),
           versions?.current && entry?.version !== versions.current.version &&
@@ -344,6 +358,7 @@ window.__ModuleLoader__.load({
         message && h('p', { role: 'status' }, message),
         variant && h('div', { style: { display: 'grid', gap: 10 } },
           h('h3', null, earlier ? '上一版 Listing' : entry.version ? '已保存 Listing' : '待审 Listing 草稿'),
+          entry.document.parent && h('p', null, '编辑当前 SKU ' + variant.sku + '。父体与其他子体可在整款预览中审阅和复制。'),
           field('主标题', variant.titlePart1, value => update('titlePart1', value)),
           field('亮点段', variant.titlePart2, value => update('titlePart2', value)),
           ...variant.bullets.map((bullet, index) => field('卖点 ' + (index + 1), bullet.text,
@@ -352,6 +367,7 @@ window.__ModuleLoader__.load({
           field('Search Terms', variant.searchTerms, value => update('searchTerms', value)),
           h('div', { style: { display: 'flex', gap: 8 } },
             action('预览 Listing', () => perform('preview')),
+            action('下载 HTML', () => perform('download')),
             !earlier && action('保存 Listing', () => perform('save')))),
         (entry?.pending ?? context?.pending)?.length > 0 && h('details', { open: true },
           h('summary', null, '待确认项'),
@@ -370,7 +386,7 @@ window.__ModuleLoader__.load({
             ' · ', h('a', { href: reference.url, target: '_blank', rel: 'noopener noreferrer' }, reference.asin),
             h('blockquote', null, reference.quote), h('p', null, reference.action),
             h('small', null, '竞品报告版本 ' + reference.version))))),
-        html && h('iframe', { title: 'Listing 预览', sandbox: '', srcDoc: html,
+        html && h('iframe', { title: 'Listing 预览', sandbox: 'allow-scripts', srcDoc: html,
           style: { width: '100%', minHeight: 530, border: '1px solid #d2ddd4', borderRadius: 6 } }));
     }
 
