@@ -102,7 +102,8 @@ async function readContext(db, scope, includeAllKeywords) {
 
   const library = await readSiteKeywords(db, scope, snapshot);
   const keywords = includeAllKeywords ? library.entries :
-    library.entries.filter(entry => !['negative', 'competitor'].includes(entry.category));
+    library.entries.filter(entry => !['negative', 'competitor'].includes(entry.category) &&
+      !(entry.category === 'unclassified' && entry.classification));
   const pending = records(archive.issues)
     .filter(row => inScope(row, target.sku_code) && present(row.text))
     .map(({ kind, text }) => ({ kind, text }));

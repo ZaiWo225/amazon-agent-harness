@@ -14,7 +14,7 @@
 
 多 SKU 商品可选择「生成整款 Listing」。同一份 HTML 包含父体共用文案、各子体的文案与上架前待确认项，支持中英对照逐字段复制及下载。整款版本保存在发起的 SKU 和站点，编辑区可修改该 SKU 的文案。
 
-整款生成支持 2–12 个 SKU。需要使用原工作台的 Listing 写作规则时，在启动环境中将 `AMAZON_LISTING_SKILL_FILE` 指向本机 `amazon-listing-writer/SKILL.md`。启动时还会读取同级的资料采集及欧洲站本地化 Skill。该模式生成六段受限 HTML 描述，展示中英对照、五点整组复制及后台词逐词说明，并记录写作 Skill 的 SHA-256。
+整款生成支持 2–12 个 SKU。运营模式默认使用仓库内固定的 Listing 写作、商品资料采集及欧洲站本地化 Skill。生成器校验六段 HTML 描述及后台词字节，输出中英对照、五点整组复制及后台词逐词说明。
 
 词库需要补充时，可设置 `AMAZON_LISTING_SKILL_TERMS_FILE` 指向本地 JSON。文件含目标 `workspace`、`product`、`country` 及已核对的 `entries: [{word, zh}]`，也可记录 `unverifiedClaims` 字符串数组供生成时排除待核实声明。规则仅应用于匹配的商品和站点。原词库中的词优先，库外词标为补充词。
 
@@ -22,7 +22,9 @@
 
 在 SKU 行点击「打开广告架构」，可按站点词库、Listing 和竞品证据生成 Sponsored Products 方案。见 [广告架构操作](docs/DELIVERY.md#商品页广告架构)。
 
-在 SKU 行点击「打开图片规划」，可生成一张主图、所选数量的副图及 4–7 个 A+ 模块的逐图需求，并复制每张图的正负生图提示词。设置 `AMAZON_IMAGE_PLANNING_RULES` 和 `AMAZON_IMAGE_PROMPT_RULES` 可加载本机两份制作规则，另输出视觉方向、参考范围、设计画幅、中英叠加文案及 A+ 上传文本。见 [图片规划操作](docs/DELIVERY.md#商品页图片规划)。
+在 SKU 行点击「打开图片规划」，可生成一张主图、所选数量的副图及 4–7 个 A+ 模块的逐图需求，并复制每张图的正负生图提示词。默认使用固定的图片制作与 5S 提示词规则，输出视觉方向、参考范围、设计画幅、中英叠加文案及 A+ 上传文本。见 [图片规划操作](docs/DELIVERY.md#商品页图片规划)。
+
+Listing、竞品分析、词库分类、广告架构与图片规划入口均显示「操作指南」。[规则清单](rules/amazon/manifest.json)记录源文件、SHA-256 和入口绑定。启动时校验规则副本，无需配置源仓库路径。新产物保留执行时的规则版本和摘要。更新源规则时须更新副本及清单、提高版本号，并重跑对应入口验收。
 
 PostgreSQL 试运行通过同一个原生聊天入口连接隔离数据库。使用指定试验数据库的 `AMAZON_P1_DATABASE_URL` 后运行 `./start-p0.ps1 -PostgresPilot`。进度与复验方式见 [PostgreSQL 合成闭环](docs/POSTGRES-PILOT-2026-11-24.md)。
 

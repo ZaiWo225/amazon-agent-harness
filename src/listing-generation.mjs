@@ -7,6 +7,13 @@ import { findUnverifiedClaim, fitSkillDescription, fitSkillHighlights, fitSkillS
   scopedSkillSupplement, validateSkillDescription } from './listing-writing-skill.mjs';
 
 const languages = { UK: 'English (UK)', DE: 'Deutsch', ES: 'Español', FR: 'Français', IT: 'Italiano' };
+const searchStopWords = {
+  UK: 'a an and as at by for from in into of on or the to with',
+  DE: 'am an auf aus bei das dem den der die ein eine für im in mit oder und von zu',
+  ES: 'a con de del el en la las los o para por un una y',
+  FR: 'à au aux avec de des du en et la le les ou par pour un une',
+  IT: 'a al con da dal del della di e gli il in la le o per un una',
+};
 const categoryOrder = ['core', 'long-tail', 'unclassified'];
 const maxInputBytes = 48_000;
 const listingReferenceFields = ['title', 'highlights', 'bullet1', 'bullet2', 'bullet3', 'bullet4', 'bullet5', 'description'];
@@ -91,7 +98,7 @@ function parseDraft(raw, context, keywords, brand, competitorRefs, role, skill) 
     ? fitSkillHighlights(result.highlights, result.zh.highlights) : null;
   const highlights = readText(fittedHighlights?.english ?? result.highlights, limits.titlePart2, { optional: true, label: '亮点段' });
   const rawTerms = role === 'parent' ? '' :
-    readText(result.searchTerms, skill ? 720 : limits.searchTerms, { optional: true, bytes: true, label: '后台词' });
+    readText(result.searchTerms, skill ? 2_000 : limits.searchTerms, { optional: true, bytes: true, label: '后台词候选' });
   const requestedTerms = words(rawTerms);
   const allowedWords = new Set(selectedKeywords.flatMap(entry => words(entry.term)));
   if (!skill && requestedTerms.some(word => !allowedWords.has(word))) {
@@ -106,8 +113,14 @@ function parseDraft(raw, context, keywords, brand, competitorRefs, role, skill) 
   if (skill && role !== 'parent') {
     const reviewed = new Map(supplement?.entries.map(({ word, zh }) => [word, zh]));
     const proposed = reviewed.size ? uniqueTerms.filter(word => reviewed.has(word)) : uniqueTerms;
+    const ignored = new Set(searchStopWords[context.scope.country].split(' '));
+    const glossFor = word => reviewed.get(word) ?? result.termGlosses?.[word];
     const candidates = [...new Set([...proposed, ...reviewed.keys()])]
-      .filter(word => !titleWords.has(word) && /^[\p{Ll}\p{M}]+$/u.test(word));
+      .filter(word => {
+        const gloss = glossFor(word);
+        return !titleWords.has(word) && !ignored.has(word) && /^[\p{Ll}\p{M}]+$/u.test(word) &&
+          typeof gloss === 'string' && gloss.trim() && [...gloss.trim()].length <= 45;
+      });
     const byWord = new Map();
     for (const entry of [...selectedKeywords, ...keywords]) {
       for (const word of words(entry.term)) if (!byWord.has(word)) byWord.set(word, entry);
@@ -117,7 +130,7 @@ function parseDraft(raw, context, keywords, brand, competitorRefs, role, skill) 
     termNotes = finalTerms.map(word => {
       const entry = byWord.get(word);
       if (entry && !selectedKeywords.includes(entry)) selectedKeywords.push(entry);
-      return { word, zh: readText(reviewed.get(word) ?? result.termGlosses?.[word], 45, { label: `后台词 ${word} 的中文释义` }),
+      return { word, zh: glossFor(word).trim(),
         supplemental: !entry };
     });
   }
@@ -240,6 +253,7 @@ export function createListingGenerator(pool, complete, { readCompetitors, writin
         const draft = parseDraft(raw, context, keywords, brand, competitorRefs, role, writingSkill);
         if (!brand) draft.pending = draft.pending.filter(issue => issue.kind !== 'brand');
         return { scope, ...draft,
+          ...(writingSkill?.stamp && { ruleSet: writingSkill.stamp }),
           unbranded: !brand, model, generatedAt: new Date().toISOString() };
       } catch (error) {
         if (!writingSkill || attempt === 3 || !(error instanceof ListingContextError)) throw error;

@@ -13,6 +13,8 @@ import { quantityChatTools, quantityScopeResponse, registerQuantityChat, request
 import { initialQuantityArchiveId } from '../src/quantity-archive.mjs';
 import { attachmentHandler, openMigratedAttachments } from '../src/migrated-attachments.mjs';
 import { createKeywordLibrary } from '../src/keyword-library.mjs';
+import { createKeywordClassifier } from '../src/keyword-skill.mjs';
+import { loadAmazonRules } from '../src/amazon-rules.mjs';
 import { listingContextHandler } from '../src/listing-context.mjs';
 import { createListingGenerator, listingGenerationHandler } from '../src/listing-generation.mjs';
 import { harnessTextCompletion } from '../src/harness-completion.mjs';
@@ -113,6 +115,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await checkPartialArchive(pool);
       assert.equal((await importLegacy(pool, bundle)).replay, true);
       await checkListingFamily(pool);
+      await checkPinnedKeywordClassification(pool);
     } finally {
       if (pool) await pool.end();
       try {
@@ -123,6 +126,40 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       }
     }
   });
+
+async function checkPinnedKeywordClassification(pool) {
+  const { byWorkflow } = await loadAmazonRules();
+  const rule = byWorkflow.keywords;
+  const scope = { workspace: 'w2', product: 'p2', country: 'FR' };
+  let calls = 0;
+  const classifier = createKeywordClassifier(pool, async (system, raw) => {
+    calls++;
+    assert.match(system, /Amazon Keyword Ad Classifier/u);
+    const input = JSON.parse(raw);
+    assert.equal(input.country, 'FR');
+    assert.equal(input.sku, 'TARGET');
+    assert.deepEqual(input.keywords.map(entry => entry.term), ['chargeur ordinateur']);
+    return { raw: JSON.stringify({ entries: [{ id: 'k1', category: 'negative', negativeMatch: 'phrase',
+      reason: '与商品无关' }] }), model: { name: 'test' } };
+  }, rule);
+  const lib = createKeywordLibrary(pool, { classifier, rule });
+  const importReceipt = await lib.save(scope, { action: 'import', operationId: randomUUID(), revision: 0,
+    source: '合成词库', text: 'pot extérieur\nB0SYNTH001\nchargeur ordinateur' });
+  const manual = await lib.save(scope, { action: 'classify', operationId: randomUUID(), revision: importReceipt.revision,
+    key: 'pot extérieur', category: 'core' });
+  const request = { action: 'skill-classify', operationId: randomUUID(), revision: manual.revision, sku: 's2' };
+  const classified = await lib.save(scope, request);
+  assert.deepEqual(await lib.save(scope, request), classified);
+  assert.equal(calls, 1);
+  assert.equal(classified.processed, 2);
+  assert.deepEqual(classified.ruleSet, rule.stamp);
+  const saved = await lib.read(scope);
+  assert.equal(saved.entries[0].classification, undefined);
+  assert.equal(saved.entries[1].category, 'competitor');
+  assert.equal(saved.entries[2].classification.negativeMatch, 'phrase');
+  assert.equal(saved.entries[2].source.label, '合成词库');
+  await assert.rejects(lib.save(scope, { ...request, operationId: randomUUID() }), { status: 409 });
+}
 
 async function checkListingContext(pool) {
   const library = createKeywordLibrary(pool);

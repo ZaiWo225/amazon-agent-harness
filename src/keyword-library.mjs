@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { transaction } from './postgres-products.mjs';
 import { QuantityError, readProductArchive } from './quantity-archive.mjs';
+import { ListingContextError, readListingTarget } from './listing-context.mjs';
 
 export const keywordCountries = ['DE', 'ES', 'FR', 'IT', 'UK'];
 const categories = ['unclassified', 'core', 'long-tail', 'competitor', 'negative'];
@@ -27,6 +28,9 @@ function parseEdit(edit) {
   }
   if (edit.action === 'classify' && typeof edit.key === 'string' && edit.key.length <= 500 && categories.includes(edit.category)) {
     return { action: 'classify', key: edit.key, category: edit.category };
+  }
+  if (edit.action === 'skill-classify' && typeof edit.sku === 'string' && edit.sku.trim() && edit.sku.length <= 200) {
+    return { action: 'skill-classify', sku: edit.sku };
   }
   if (edit.action !== 'import' || typeof edit.text !== 'string' || edit.text.length > 60000
       || typeof edit.source !== 'string' || !edit.source.trim() || edit.source.length > 200) {
@@ -85,7 +89,7 @@ export async function readSiteKeywords(db, { workspace, product, country }, arch
   return { revision: 0, entries: [...entries.values()] };
 }
 
-export function createKeywordLibrary(pool) {
+export function createKeywordLibrary(pool, { classifier, rule } = {}) {
   return {
     async read(scope) {
       validateScope(scope);
@@ -95,13 +99,12 @@ export function createKeywordLibrary(pool) {
         return readSiteKeywords(db, scope);
       });
     },
-    async save(scope, edit) {
+    async save(scope, edit, signal) {
       validateScope(scope);
       const action = parseEdit(edit);
       const fingerprint = hash(JSON.stringify([edit.revision, action]));
       const scopeArgs = [scope.workspace, scope.product, scope.country];
-      return transaction(pool, async db => {
-        await assertProduct(db, scope, true);
+      async function readReceipt(db) {
         const { rows: [prior] } = await db.query(`
           SELECT request_hash, result FROM amazon_quantity.keyword_receipts
           WHERE workspace_id=$1 AND product_id=$2 AND country=$3 AND operation_id=$4`, [...scopeArgs, edit.operationId]);
@@ -109,6 +112,31 @@ export function createKeywordLibrary(pool) {
           if (prior.request_hash !== fingerprint) throw new KeywordError('请求标识已用于另一项操作。', 409);
           return prior.result;
         }
+        return null;
+      }
+      let classification;
+      if (action.action === 'skill-classify') {
+        if (!classifier || !rule) throw new KeywordError('此实例未启用词库 Skill。', 409);
+        const snapshot = await transaction(pool, async db => {
+          await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+          await assertProduct(db, scope, false);
+          const prior = await readReceipt(db);
+          if (prior) return { prior };
+          const library = await readSiteKeywords(db, scope);
+          if (library.revision !== edit.revision) throw new KeywordError('关键词库已更新，请重新读取后再保存。', 409);
+          return { pending: library.entries.filter(entry => entry.category === 'unclassified' &&
+            !entry.classification).slice(0, 60) };
+        });
+        if (snapshot.prior) return snapshot.prior;
+        if (!snapshot.pending.length) throw new KeywordError('没有尚未按 Skill 处理的未分类词。', 409);
+        signal?.throwIfAborted();
+        classification = await classifier({ ...scope, sku: action.sku }, snapshot.pending, signal);
+      }
+      return transaction(pool, async db => {
+        await assertProduct(db, scope, true);
+        const prior = await readReceipt(db);
+        if (prior) return prior;
+        signal?.throwIfAborted();
         const library = await readSiteKeywords(db, scope);
         if (library.revision !== edit.revision) throw new KeywordError('关键词库已更新，请重新读取后再保存。', 409);
         const entries = new Map(library.entries.map(entry => [entry.key, entry]));
@@ -118,10 +146,21 @@ export function createKeywordLibrary(pool) {
             keepFirst(entries, term, { kind: 'import', label: action.source, sha256: action.sha256, line });
           }
           added = entries.size - library.entries.length;
+        } else if (classification) {
+          await readListingTarget(db, { ...scope, sku: action.sku }, { lock: true });
+          for (const { key, category, reason, negativeMatch } of classification.entries) {
+            const entry = entries.get(key);
+            if (!entry || entry.category !== 'unclassified' || entry.classification) {
+              throw new KeywordError('只可更新未分类且未处理的关键词。', 409);
+            }
+            entries.set(key, { ...entry, category, classification: { sku: action.sku, reason,
+              ...(negativeMatch && { negativeMatch }), ruleSet: rule.stamp } });
+          }
         } else {
           const entry = entries.get(action.key);
           if (!entry) throw new KeywordError('找不到要分类的关键词。', 404);
-          entries.set(action.key, { ...entry, category: action.category });
+          const { classification: old, ...original } = entry;
+          entries.set(action.key, { ...original, category: action.category });
         }
         if (entries.size > maxTerms) throw new KeywordError('此站点的关键词库超过 5000 条上限。', 409);
         const revision = library.revision + 1;
@@ -131,10 +170,12 @@ export function createKeywordLibrary(pool) {
           DO UPDATE SET revision=excluded.revision, entries=excluded.entries`,
         [...scopeArgs, revision, JSON.stringify([...entries.values()])]);
         const result = { revision, total: entries.size, added,
-          duplicates: action.action === 'import' ? action.lines.length - added : 0 };
+          duplicates: action.action === 'import' ? action.lines.length - added : 0,
+          ...(classification && { processed: classification.entries.length, ruleSet: rule.stamp, model: classification.model ?? null }) };
         await db.query(`
           INSERT INTO amazon_quantity.keyword_receipts VALUES ($1,$2,$3,$4,$5,$6)`,
         [...scopeArgs, edit.operationId, fingerprint, result]);
+        signal?.throwIfAborted();
         return result;
       });
     },
@@ -153,9 +194,10 @@ export function keywordLibraryHandler(library) {
       let parsed;
       try { parsed = JSON.parse(body); }
       catch { throw new KeywordError('关键词请求格式无效。'); }
-      return json(await library.save(scope, parsed));
+      return json(await library.save(scope, parsed, request.signal));
     } catch (error) {
       if (error instanceof KeywordError) return json({ error: error.message }, error.status);
+      if (error instanceof ListingContextError) return json({ error: error.message }, error.status);
       if (error instanceof QuantityError) return json({ error: '产品档案有冲突，请核对后再导入。' }, 409);
       return json({ error: '暂时无法读取或保存关键词。' }, 503);
     }

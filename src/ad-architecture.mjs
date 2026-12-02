@@ -1,5 +1,6 @@
 import { ListingContextError, readListingContext } from './listing-context.mjs';
 import { skuWorkflowReports } from './sku-workflow-reports.mjs';
+import { rulePrompt } from './amazon-rules.mjs';
 
 const roles = new Map([
   ['control', { match: 'exact', label: '核心承接' }],
@@ -76,7 +77,7 @@ function campaignsFor(plan, scope, skuCode) {
   return campaigns;
 }
 
-export function createAdArchitecture(pool, complete, { readCompetitors, readListing }) {
+export function createAdArchitecture(pool, complete, { readCompetitors, readListing, rule }) {
   const reports = skuWorkflowReports(pool, 'sponsored-products');
   return {
     read: reports.read,
@@ -90,15 +91,18 @@ export function createAdArchitecture(pool, complete, { readCompetitors, readList
           readListing(scope),
         ]);
         const negatives = context.keywords.filter(entry => entry.category === 'negative')
-          .map(entry => ({ ...entry, match: 'negative-' + negativeMatch, appliesTo: 'manual-keyword-and-automatic' }));
+          .map(entry => ({ ...entry, match: 'negative-' + (entry.classification?.negativeMatch ?? negativeMatch),
+            appliesTo: 'manual-keyword-and-automatic' }));
         const negativeKeys = new Map(negatives.map(term => [term.key, term]));
-        const phrases = negatives.map(term => ({ term, phrase: words(term.term).join(' ') })).filter(item => item.phrase);
-        const positive = context.keywords.filter(entry => priority.includes(entry.category));
+        const phrases = negatives.filter(term => term.match === 'negative-phrase')
+          .map(term => ({ term, phrase: words(term.term).join(' ') })).filter(item => item.phrase);
+        const positive = context.keywords.filter(entry => priority.includes(entry.category) &&
+          !(entry.category === 'unclassified' && entry.classification));
         const excluded = [];
         const eligible = positive.filter(entry => {
           const normalized = ' ' + words(entry.term).join(' ') + ' ';
-          const negative = negativeKeys.get(entry.key) ?? (negativeMatch === 'phrase' &&
-            phrases.find(({ phrase }) => normalized.includes(' ' + phrase + ' '))?.term);
+          const negative = negativeKeys.get(entry.key) ??
+            phrases.find(({ phrase }) => normalized.includes(' ' + phrase + ' '))?.term;
           if (!negative) return true;
           excluded.push({ key: entry.key, term: entry.term, negativeKey: negative.key, negativeTerm: negative.term });
           return false;
@@ -124,13 +128,14 @@ export function createAdArchitecture(pool, complete, { readCompetitors, readList
         if (Buffer.byteLength(input) > 65_000) fail('广告输入过长，请先整理已确认资料或关键词。', 413);
         if (!candidates.length && !eligibleTargets.size) fail('请先导入可用于定向的关键词或整理直接竞品证据。', 409);
         signal?.throwIfAborted();
-        const { raw, model } = await complete(system, input, signal);
+        const { raw, model } = await complete(rulePrompt(system, rule), input, signal);
         const plan = parsePlan(raw, candidates, eligibleTargets);
         const gaps = [...plan.gaps];
         if (!current) gaps.push('确认该站点可投放的 Listing 和 ASIN。');
         if (!negatives.length) gaps.push('站点词库暂无已标记的否定词。');
         gaps.push('投放前确认 SKU 上架资格、日预算和初始竞价。');
         return {
+          ...(rule && { ruleSet: rule.stamp }),
           model, productName: context.productName, skuCode: context.skuCode, keywordRevision: context.keywordRevision, negativeMatch,
           listingVersion: current?.version ?? null, competitorVersion: competitor?.version ?? null, archive: context.archive,
           campaigns: campaignsFor(plan, scope, context.skuCode), negatives, excluded,

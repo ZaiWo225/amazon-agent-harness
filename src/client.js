@@ -99,8 +99,27 @@ window.__ModuleLoader__.load({
           }, `${position === 0 ? '当前版' : '上一版'} v${version.version}`))),
         h(ArchiveSnapshot, { key: versions[index].version, version: versions[index] }));
     }
+    function OperationGuide({ workflow }) {
+      const [guide, setGuide] = React.useState(null);
+      const [unavailable, setUnavailable] = React.useState(false);
+      React.useEffect(() => {
+        const controller = new AbortController();
+        commerceRequest('/api/commerce/operation-guides', null, controller.signal).then(guides => {
+          if (!controller.signal.aborted) setGuide(guides[workflow]);
+        }).catch(() => { if (!controller.signal.aborted) setUnavailable(true); });
+        return () => controller.abort();
+      }, [workflow]);
+      if (!guide) return unavailable ? h('p', null, '操作规则版本暂不可读。') : null;
+      return h('details', null, h('summary', null, '操作指南 · 规则版本 ' + guide.release),
+        h('p', null, guide.guide), h('ul', null, guide.documents.map(document =>
+          h('li', { key: document.id },
+            h('a', { href: '/api/commerce/operation-guides?' + new URLSearchParams({ workflow, document: document.id }),
+              target: '_blank', rel: 'noopener noreferrer' }, document.source),
+            ' · SHA-256 ' + document.sha256))));
+    }
+    const recordedRules = value => value?.ruleSet && h('p', null, '本记录规则版本 ' + value.ruleSet.release);
     const keywordCategories = { unclassified: '未分类', core: '核心词', 'long-tail': '长尾词', competitor: '竞品词', negative: '否定词' };
-    function KeywordLibrary({ product, country }) {
+    function KeywordLibrary({ product, country, skus }) {
       const [library, setLibrary] = React.useState(null);
       const [source, setSource] = React.useState('');
       const [terms, setTerms] = React.useState('');
@@ -108,7 +127,9 @@ window.__ModuleLoader__.load({
       const [limit, setLimit] = React.useState(50);
       const [busy, setBusy] = React.useState(false);
       const [message, setMessage] = React.useState('');
+      const [sku, setSku] = React.useState(skus[0]?.id ?? '');
       const retry = React.useRef(null);
+      const lifetime = React.useRef(null);
       const endpoint = '/api/commerce/keywords?' + new URLSearchParams({ workspace: product.workspace_id, product: product.id, country });
       async function request(options) {
         const response = await fetch(endpoint, options);
@@ -118,31 +139,37 @@ window.__ModuleLoader__.load({
       }
       React.useEffect(() => {
         const controller = new AbortController();
+        lifetime.current = controller.signal;
         request({ signal: controller.signal }).then(value => {
           if (!controller.signal.aborted) setLibrary(value);
         }).catch(error => { if (!controller.signal.aborted) setMessage(error.message); });
         return () => controller.abort();
       }, [endpoint]);
       async function save(edit) {
+        const signal = lifetime.current;
         const data = { ...edit, revision: library.revision };
         const fingerprint = JSON.stringify(data);
         if (retry.current?.fingerprint !== fingerprint) retry.current = { fingerprint, id: crypto.randomUUID() };
         setBusy(true);
         setMessage('');
         try {
-          const result = await request({ method: 'POST', headers: { 'content-type': 'application/json' },
+          const result = await request({ signal, method: 'POST', headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ ...data, operationId: retry.current.id }) });
-          setLibrary(await request());
+          const next = await request({ signal });
+          if (signal.aborted) return;
+          setLibrary(next);
           retry.current = null;
-          setMessage(edit.action === 'import' ? `新增 ${result.added} 条，跳过重复 ${result.duplicates} 条。` : '分类已保存。');
+          setMessage(edit.action === 'skill-classify' ? `已按规则 ${result.ruleSet.release} 处理 ${result.processed} 条词。` :
+            edit.action === 'import' ? `新增 ${result.added} 条，跳过重复 ${result.duplicates} 条。` : '分类已保存。');
         } catch (error) {
-          setMessage(error.message);
+          if (!signal.aborted) setMessage(error.message);
         } finally {
-          setBusy(false);
+          if (!signal.aborted) setBusy(false);
         }
       }
       const entries = library?.entries.filter(entry => !filter || entry.category === filter) ?? [];
       return h('section', { 'aria-label': '站点关键词库' },
+        h(OperationGuide, { workflow: 'keywords' }),
         h('p', { role: 'status' }, message || (library ? `共 ${library.entries.length} 条关键词` : '正在读取关键词…')),
         library && h(React.Fragment, null,
           h('form', { onSubmit: event => { event.preventDefault(); if (!busy) save({ action: 'import', source, text: terms }); } },
@@ -151,21 +178,29 @@ window.__ModuleLoader__.load({
               h('textarea', { rows: 5, value: terms, required: true, maxLength: 60000, style: { display: 'block', width: '100%' },
                 onChange: e => setTerms(e.target.value) })),
             h('button', { type: 'submit', disabled: busy, style: actionStyle }, '导入关键词')),
+          h('label', null, '分类依据 SKU ', h('select', { value: sku, disabled: busy, onChange: e => setSku(e.target.value) },
+            skus.map(row => h('option', { value: row.id, key: row.id }, row.code)))),
+          h('button', { type: 'button', style: actionStyle,
+            disabled: busy || !sku || !library.entries.some(entry => entry.category === 'unclassified' && !entry.classification),
+            onClick: () => save({ action: 'skill-classify', sku }) }, '按 Skill 分类未处理词'),
           h('label', null, '筛选分类 ', h('select', { value: filter, onChange: e => { setFilter(e.target.value); setLimit(50); } },
             h('option', { value: '' }, '全部'), Object.entries(keywordCategories).map(([key, label]) => h('option', { key, value: key }, label)))),
           catalogTable([['关键词', row => row.term], ['来源', row => row.source.label + ' · 第 ' + row.source.line + ' 行'],
             ['分类', row => h('select', { value: row.category, disabled: busy, 'aria-label': '分类 ' + row.term,
               onChange: e => save({ action: 'classify', key: row.key, category: e.target.value }) },
-            Object.entries(keywordCategories).map(([key, label]) => h('option', { key, value: key }, label)))]], entries.slice(0, limit), 'key'),
+            Object.entries(keywordCategories).map(([key, label]) => h('option', { key, value: key }, label)))],
+            ['分类说明', row => row.classification ? [row.classification.reason, row.classification.negativeMatch === 'phrase' ?
+              '词组否定' : row.classification.negativeMatch === 'exact' ? '精准否定' : '', row.classification.ruleSet.release]
+              .filter(Boolean).join(' · ') : '—']], entries.slice(0, limit), 'key'),
           limit < entries.length && h('button', { type: 'button', style: actionStyle, onClick: () => setLimit(limit + 50) }, '查看更多')));
     }
-    function KeywordPanel({ product }) {
+    function KeywordPanel({ product, skus }) {
       const countries = ['DE', 'ES', 'FR', 'IT', 'UK'];
       const [country, setCountry] = React.useState(countries.includes(product.market) ? product.market : 'UK');
       return h(React.Fragment, null,
         h('label', null, '关键词站点 ', h('select', { value: country, onChange: e => setCountry(e.target.value) },
           countries.map(code => h('option', { key: code, value: code }, code)))),
-        h(KeywordLibrary, { key: country, product, country }));
+        h(KeywordLibrary, { key: country, product, country, skus }));
     }
     function AttachmentDownload({ product, asset }) {
       const [busy, setBusy] = React.useState(false);
@@ -356,6 +391,7 @@ window.__ModuleLoader__.load({
         busy && h('p', { role: 'status' }, '正在处理 Listing…'),
         error && h('p', { role: 'alert' }, error),
         message && h('p', { role: 'status' }, message),
+        recordedRules(entry),
         variant && h('div', { style: { display: 'grid', gap: 10 } },
           h('h3', null, earlier ? '上一版 Listing' : entry.version ? '已保存 Listing' : '待审 Listing 草稿'),
           entry.document.parent && h('p', null, '编辑当前 SKU ' + variant.sku + '。父体与其他子体可在整款预览中审阅和复制。'),
@@ -495,6 +531,7 @@ window.__ModuleLoader__.load({
         busy && h('p', { role: 'status' }, '正在处理竞品分析…'),
         error && h('p', { role: 'alert' }, error),
         message && h('p', { role: 'status' }, message),
+        recordedRules(report),
         report && h(CompetitorReport, { report, country }));
     }
 
@@ -660,6 +697,7 @@ window.__ModuleLoader__.load({
         busy && h('p', { role: 'status' }, '正在处理' + config.label + '…'),
         error && h('p', { role: 'alert' }, error),
         message && h('p', { role: 'status' }, message),
+        recordedRules(report),
         report && h(config.View, { report }));
     }
 
@@ -674,6 +712,7 @@ window.__ModuleLoader__.load({
         images: ['图片规划', SavedReportEditor],
       }[workflow];
       return h('section', { ref: section }, h('h2', null, title + ' · ' + sku.code),
+        h(OperationGuide, { workflow }),
         h('label', null, title + ' 站点 ', h('select', { value: country, onChange: event => setCountry(event.target.value) },
           ['UK', 'DE', 'FR', 'IT', 'ES'].map(site => h('option', { key: site, value: site }, site)))),
         h(Editor, { key: country, product, sku, country, workflow }));
@@ -736,7 +775,7 @@ window.__ModuleLoader__.load({
             archiveOpen && h(ArchivePanel, { key: detail.product.id, product: detail.product }),
             listing.quantityEditing && h('button', { type: 'button', style: actionStyle, 'aria-expanded': keywordsOpen,
               onClick: () => setKeywordsOpen(!keywordsOpen) }, keywordsOpen ? '关闭关键词库' : '打开关键词库'),
-            keywordsOpen && h(KeywordPanel, { key: detail.product.id, product: detail.product }),
+            keywordsOpen && h(KeywordPanel, { key: detail.product.id, product: detail.product, skus: detail.skus }),
             detail.product.description && h('p', { style: { whiteSpace: 'pre-wrap' } }, detail.product.description),
             h('h2', null, 'SKU'),
             catalogTable([['编码', text('code')], ['名称', text('name')],

@@ -12,15 +12,20 @@ import { createListingGenerator, listingGenerationHandler } from './listing-gene
 import { harnessTextCompletion } from './harness-completion.mjs';
 import { competitorAnalysisHandler, createCompetitorAnalysis } from './competitor-analysis.mjs';
 import { createAdArchitecture } from './ad-architecture.mjs';
-import { createImagePlanning, loadImagePlanningRules } from './image-planning.mjs';
+import { createImagePlanning } from './image-planning.mjs';
 import { skuWorkflowHandler } from './sku-workflow-reports.mjs';
 import { createProductListingStore, productListingsHandler } from './product-listings.mjs';
-import { loadListingWritingSkill } from './listing-writing-skill.mjs';
+import { createListingWritingSkill } from './listing-writing-skill.mjs';
+import { loadAmazonRules } from './amazon-rules.mjs';
+import { createKeywordClassifier } from './keyword-skill.mjs';
 
 export const name = 'amazon-p0-synthetic';
 export const inject = ['tools', 'webServer', 'connection', 'commands', 'systemPrompt', 'llm', 'agentDefaultModel'];
 export async function apply(ctx) {
   if (process.env.AMAZON_QUANTITY_DATABASE_URL) {
+    const { documents, byWorkflow } = await loadAmazonRules();
+    const ruleGuides = Object.fromEntries(Object.entries(byWorkflow).map(([key, { title, guide, stamp }]) =>
+      [key, { title, guide, ...stamp }]));
     const pool = openPostgres(process.env.AMAZON_QUANTITY_DATABASE_URL);
     ctx.effect(() => () => pool.end());
     pool.on('error', () => console.error('amazon-quantity: PostgreSQL idle connection lost'));
@@ -29,36 +34,51 @@ export async function apply(ctx) {
     registerQuantityCommand(ctx, pool);
     registerQuantityChat(ctx, pool);
     const listings = createProductListingStore(pool);
-    const competitors = createCompetitorAnalysis(pool, harnessTextCompletion(ctx, { maxTokens: 10_000 }));
-    const writingSkill = process.env.AMAZON_LISTING_SKILL_FILE &&
-      await loadListingWritingSkill(process.env.AMAZON_LISTING_SKILL_FILE, process.env.AMAZON_LISTING_SKILL_TERMS_FILE);
-    const complete = harnessTextCompletion(ctx, writingSkill ? {
+    const competitors = createCompetitorAnalysis(pool, harnessTextCompletion(ctx, { maxTokens: 10_000, direct: true }),
+      { rule: byWorkflow.competitors });
+    const writingSkill = await createListingWritingSkill(byWorkflow.listing, process.env.AMAZON_LISTING_SKILL_TERMS_FILE);
+    const complete = harnessTextCompletion(ctx, {
       maxTokens: 12_000, maxOutputBytes: 32_000, timeoutMs: 120_000, direct: true,
-    } : undefined);
+    });
+    const classifier = createKeywordClassifier(pool,
+      harnessTextCompletion(ctx, { maxTokens: 10_000, direct: true }), byWorkflow.keywords);
     const generateListing = createListingGenerator(pool, complete, { readCompetitors: competitors.read, writingSkill });
+    ctx.effect(() => ctx.connection.fetch.register({
+      path: '/api/commerce/operation-guides', methods: ['GET'], requestBody: 'buffered',
+      fetch: request => {
+        const params = new URL(request.url).searchParams;
+        const headers = { 'cache-control': 'no-store' };
+        if (!params.has('document')) return Response.json(ruleGuides, { headers });
+        const document = byWorkflow[params.get('workflow')]?.stamp?.documents.find(item => item.id === params.get('document'));
+        if (!document) return Response.json({ error: '此操作没有该规则文件。' }, { status: 404, headers });
+        return new Response(documents[document.id].text, { headers: { ...headers, 'content-type': 'text/plain; charset=utf-8',
+          'x-content-type-options': 'nosniff' } });
+      },
+    }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/competitor-analysis', methods: ['GET', 'POST'], requestBody: 'buffered',
       fetch: competitorAnalysisHandler(competitors),
     }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/ad-architecture', methods: ['GET', 'POST'], requestBody: 'buffered',
-      fetch: skuWorkflowHandler(createAdArchitecture(pool, harnessTextCompletion(ctx, { maxTokens: 10_000 }), {
-        readCompetitors: competitors.read, readListing: listings.read,
+      fetch: skuWorkflowHandler(createAdArchitecture(pool, harnessTextCompletion(ctx, { maxTokens: 10_000, direct: true }), {
+        readCompetitors: competitors.read, readListing: listings.read, rule: byWorkflow.advertising,
       }), '暂时无法读取或生成广告架构。'),
     }));
-    const imageRules = (process.env.AMAZON_IMAGE_PLANNING_RULES || process.env.AMAZON_IMAGE_PROMPT_RULES) &&
-      await loadImagePlanningRules(process.env.AMAZON_IMAGE_PLANNING_RULES, process.env.AMAZON_IMAGE_PROMPT_RULES);
+    const imageRules = { planning: documents.imagePlanning.text, prompt: documents.imagePrompt.text,
+      hashes: { planning: documents.imagePlanning.sha256, prompt: documents.imagePrompt.sha256 },
+      stamp: byWorkflow.images.stamp };
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/image-plan', methods: ['GET', 'POST'], requestBody: 'buffered',
       fetch: skuWorkflowHandler(createImagePlanning(pool, harnessTextCompletion(ctx, {
-        maxTokens: 16_000, maxOutputBytes: 48_000, timeoutMs: 120_000, direct: Boolean(imageRules),
+        maxTokens: 16_000, maxOutputBytes: 48_000, timeoutMs: 120_000, direct: true,
       }), {
         readCompetitors: competitors.read, readListing: listings.read, rules: imageRules, writingSkill,
       }), '暂时无法读取或生成图片方案。'),
     }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/keywords', methods: ['GET', 'POST'], requestBody: 'buffered',
-      fetch: keywordLibraryHandler(createKeywordLibrary(pool)),
+      fetch: keywordLibraryHandler(createKeywordLibrary(pool, { classifier, rule: byWorkflow.keywords })),
     }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/listing-context', methods: ['GET'], requestBody: 'buffered',

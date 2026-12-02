@@ -1,0 +1,92 @@
+{
+  "release": "2026-12-02.1",
+  "documents": {
+    "collector": {
+      "file": "collector.md",
+      "source": "amazon-product-info-collector/SKILL.md",
+      "sha256": "aac5fd36821de7ddd8d9f730b2b9a9912fb75275f500c2414959549ab5ff21e1"
+    },
+    "writer": {
+      "file": "writer.md",
+      "source": "amazon-listing-writer/SKILL.md",
+      "sha256": "4680bf9d1fe73f285ae50a1de5a82c283b0d0a80b760c3fe17df2be01b04dea2"
+    },
+    "localization": {
+      "file": "localization.md",
+      "source": "amazon-europe-listing-localization/SKILL.md",
+      "sha256": "6b89efc919c788af61713667e834ff4f58f19157a364d488d5717039ca1eba95"
+    },
+    "competitor": {
+      "file": "competitor.md",
+      "source": "amazon-competitor-analysis/SKILL.md",
+      "sha256": "9799b4a178a63422c252e3a8cf168a63d3ac96b5296c7ace02034ac35cc6c5b0"
+    },
+    "keywordLibrary": {
+      "file": "keywordLibrary.md",
+      "source": "keyword-library/SKILL.md",
+      "sha256": "bb0b48f29f8e7e2fc5db66804fc8e38d8679a8c3f815fb9d487d6c800459ad79"
+    },
+    "keywordClassifier": {
+      "file": "keywordClassifier.md",
+      "source": "amazon-keyword-ad-classifier/SKILL.md",
+      "sha256": "5cb8518995ca4f029d792281bb1c84d200bf048af0dc4afc52720bc29e48f8a0"
+    },
+    "advertising": {
+      "file": "advertising.md",
+      "source": "amazon-sp-ad-architecture/SKILL.md",
+      "sha256": "faa257b61b530ebdda01be1145532d020de37d7f5d686851ca72206df0bc5634"
+    },
+    "imagePlanning": {
+      "file": "imagePlanning.md",
+      "source": "amazon-competitor-reference-images/产品图制作思考思路.md",
+      "sha256": "0942caea09f220f37466b6e4af094f98b02dd4c4afd69412c5e0ccdf2d5fc684"
+    },
+    "imagePrompt": {
+      "file": "imagePrompt.md",
+      "source": "E-commerce_Image_Prompt_Generator_Skill_V1/AI生图辅助提示词优化内容.md",
+      "sha256": "3462723bcba46e028dd91d8423da496e42a34c885443584a83a1359b8a742002"
+    }
+  },
+  "workflows": {
+    "listing": {
+      "title": "Listing",
+      "documents": [
+        "collector",
+        "writer",
+        "localization"
+      ],
+      "guide": "核对商品事实，再写站点文案并本地化。后台词与描述按规则校验。"
+    },
+    "competitors": {
+      "title": "竞品分析",
+      "documents": [
+        "competitor"
+      ],
+      "guide": "录入同站点 ASIN 和页面证据。按 A/B/S 分层，比较相同规格及购买意图。"
+    },
+    "keywords": {
+      "title": "关键词库",
+      "documents": [
+        "keywordLibrary",
+        "keywordClassifier"
+      ],
+      "guide": "导入保留原词和来源。按 Skill 分类时只处理未分类词，缺证据的词保留待审。"
+    },
+    "advertising": {
+      "title": "广告架构",
+      "documents": [
+        "advertising",
+        "keywordClassifier"
+      ],
+      "guide": "按购买意图分组，复核定向、否定词和缺失的投放依据。"
+    },
+    "images": {
+      "title": "图片规划与提示词",
+      "documents": [
+        "imagePlanning",
+        "imagePrompt"
+      ],
+      "guide": "先安排逐图视觉任务，再按 5S 写英文正负提示词。无实拍时列出所需素材。"
+    }
+  }
+}

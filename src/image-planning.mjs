@@ -1,17 +1,8 @@
 import { ListingContextError, readListingContext } from './listing-context.mjs';
 import { skuWorkflowReports } from './sku-workflow-reports.mjs';
 import { competitorFindingReferences } from './competitor-analysis.mjs';
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { findUnverifiedClaim, scopedSkillSupplement } from './listing-writing-skill.mjs';
 
-export async function loadImagePlanningRules(planningFile, promptFile) {
-  if (!planningFile || !promptFile) throw new Error('Configure both image rule files');
-  const [planning, prompt] = await Promise.all([readFile(planningFile, 'utf8'), readFile(promptFile, 'utf8')]);
-  if (Buffer.byteLength(planning + prompt) > 65_000) throw new Error('Image planning rules exceed the local size limit');
-  const hash = value => createHash('sha256').update(value).digest('hex');
-  return { planning, prompt, hashes: { planning: hash(planning), prompt: hash(prompt) } };
-}
 
 const languages = { UK: 'English (UK)', DE: 'German', ES: 'Spanish', FR: 'French', IT: 'Italian' };
 const system = [
@@ -228,6 +219,7 @@ export function createImagePlanning(pool, complete, { readCompetitors, readListi
         return {
           ...plan, gaps, model, galleryCount, aplusCount, main: mainImage(context.facts, rules),
           ...(rules && { ruleHashes: rules.hashes, visualReferences: [] }),
+          ...(rules?.stamp && { ruleSet: rules.stamp }),
           productName: context.productName, skuCode: context.skuCode, overlayLanguage: languages[scope.country],
           listingVersion: current?.version ?? null, competitorVersion: competitor?.version ?? null,
           keywordRevision: context.keywordRevision, archive: context.archive,

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { ListingContextError, readListingContext, readListingTarget } from './listing-context.mjs';
 import { QuantityError } from './quantity-archive.mjs';
 import { transaction } from './postgres-products.mjs';
+import { rulePrompt } from './amazon-rules.mjs';
 
 const hosts = { UK: 'amazon.co.uk', DE: 'amazon.de', FR: 'amazon.fr', IT: 'amazon.it', ES: 'amazon.es' };
 const tierLabels = new Map([['直接竞品', 'A'], ['成长竞品', 'B'], ['标杆竞品', 'S'], ['待核实', '待核实'], ['待验证', '待核实']]);
@@ -103,7 +104,7 @@ function parseReport(raw, context, sources) {
   return { competitors, findings, gaps: data.gaps.map(value => text(value, 300, 502)) };
 }
 
-export function createCompetitorAnalysis(pool, complete) {
+export function createCompetitorAnalysis(pool, complete, { rule } = {}) {
   const readReport = async (db, scope) => {
     const { rows: [row] } = await db.query(`SELECT report FROM amazon_quantity.competitor_analysis
       WHERE workspace_id=$1 AND product_id=$2 AND sku_id=$3 AND country=$4`, scopeKeys(scope));
@@ -144,9 +145,10 @@ export function createCompetitorAnalysis(pool, complete) {
       });
       if (Buffer.byteLength(input) > 65_000) fail('分析资料过长，请缩短摘录。', 413);
       signal?.throwIfAborted();
-      const { raw, model } = await complete(system, input, signal);
+      const { raw, model } = await complete(rulePrompt(system, rule), input, signal);
       const result = parseReport(raw, context, sources);
       const report = { version: body.operationId, scope, inputHash, model, createdAt: new Date().toISOString(),
+        ...(rule && { ruleSet: rule.stamp }),
         productName: context.productName, skuCode: context.skuCode, archive: context.archive, facts: context.facts,
         keywordRevision: context.keywordRevision, sources, ...result };
       return transaction(pool, async db => {
