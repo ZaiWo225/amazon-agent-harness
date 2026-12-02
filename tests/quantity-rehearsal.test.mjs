@@ -467,6 +467,26 @@ async function checkImagePlanning(pool) {
   assert.deepEqual((await (await call(scope)).json()).report, report);
   assert.equal((await (await call({ ...scope, country: 'DE' })).json()).report, null);
   assert.equal((await call({ ...scope, sku: 's' })).status, 404);
+
+  const detailedImage = { ...image, mapping: '暂无竞品原图', difference: '以实拍细节展示结构', layoutSize: '1:1',
+    overlayZh: ['五件装'], negativePrompt: 'fake duplicate parts',
+    contentTitle: 'Pack contents', contentBody: 'Check the five-piece pack before choosing.', altText: 'Five pieces on a table' };
+  const advanced = createImagePlanning(pool, async (system, text) => {
+    assert.match(system, /planning rule[\s\S]*prompt rule/);
+    const input = JSON.parse(text);
+    assert.equal(input.aplusCount, 5);
+    return { model: { provider: 'test' }, raw: JSON.stringify({
+      summary: '购买时核对数量', visualDirection: '浅色背景与真实实拍', gallery: [detailedImage, detailedImage],
+      aplus: Array(5).fill(detailedImage), gaps: [],
+    }) };
+  }, { readCompetitors: competitors.read, readListing: listings.read,
+    rules: { planning: 'planning rule', prompt: 'prompt rule', hashes: { planning: 'p', prompt: 't' } } });
+  await assert.rejects(advanced.generate(scope, { ...next, aplusCount: 3 }), { status: 400 });
+  const current = await advanced.generate(scope, { ...next, aplusCount: 5 });
+  assert.equal(current.aplus.length, 5);
+  assert.equal(current.aplus[0].contentTitle, 'Pack contents');
+  assert.equal(current.gallery[0].negativePrompt.endsWith('fake duplicate parts'), true);
+  assert.deepEqual(current.ruleHashes, { planning: 'p', prompt: 't' });
 }
 
 async function checkKeywords(pool) {

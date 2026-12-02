@@ -12,7 +12,7 @@ import { createListingGenerator, listingGenerationHandler } from './listing-gene
 import { harnessTextCompletion } from './harness-completion.mjs';
 import { competitorAnalysisHandler, createCompetitorAnalysis } from './competitor-analysis.mjs';
 import { createAdArchitecture } from './ad-architecture.mjs';
-import { createImagePlanning } from './image-planning.mjs';
+import { createImagePlanning, loadImagePlanningRules } from './image-planning.mjs';
 import { skuWorkflowHandler } from './sku-workflow-reports.mjs';
 import { createProductListingStore, productListingsHandler } from './product-listings.mjs';
 import { loadListingWritingSkill } from './listing-writing-skill.mjs';
@@ -46,12 +46,14 @@ export async function apply(ctx) {
         readCompetitors: competitors.read, readListing: listings.read,
       }), '暂时无法读取或生成广告架构。'),
     }));
+    const imageRules = (process.env.AMAZON_IMAGE_PLANNING_RULES || process.env.AMAZON_IMAGE_PROMPT_RULES) &&
+      await loadImagePlanningRules(process.env.AMAZON_IMAGE_PLANNING_RULES, process.env.AMAZON_IMAGE_PROMPT_RULES);
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/image-plan', methods: ['GET', 'POST'], requestBody: 'buffered',
       fetch: skuWorkflowHandler(createImagePlanning(pool, harnessTextCompletion(ctx, {
-        maxTokens: 16_000, maxOutputBytes: 48_000, timeoutMs: 120_000,
+        maxTokens: 16_000, maxOutputBytes: 48_000, timeoutMs: 120_000, direct: Boolean(imageRules),
       }), {
-        readCompetitors: competitors.read, readListing: listings.read,
+        readCompetitors: competitors.read, readListing: listings.read, rules: imageRules, writingSkill,
       }), '暂时无法读取或生成图片方案。'),
     }));
     ctx.effect(() => ctx.connection.fetch.register({

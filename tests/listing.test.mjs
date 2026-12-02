@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { renderListingHTML } from '../src/listing-html.mjs';
 import { createListingStore, listingHandler } from '../src/listing-store.mjs';
+import { presentImagePlan } from '../src/image-planning.mjs';
 import { findUnverifiedClaim, fitSkillDescription, fitSkillHighlights, fitSkillSearchTerms,
   scopedSkillSupplement, validateSkillDescription } from '../src/listing-writing-skill.mjs';
 
@@ -14,6 +15,20 @@ const sample = title => ({
   variants: [{ sku: 'DEMO-GY-20', color: 'Grey', size: 'Example size', titlePart1: title,
     bullets: Array.from({ length: 5 }, (_, i) => ({ text: `Example ${i + 1}` })),
     descriptionHtml: '<p>Example description</p>', searchTerms: '中文' }],
+});
+
+test('image plans with unverified pack quantity keep fit copy and suppress paired quantity copy', () => {
+  const image = { prompt: 'Use a photograph.', negativePrompt: 'watermark, Avoid watermark, stray items.',
+    overlay: ['900 x 60 x 20 mm', '1 x rubber ramp'], overlayZh: ['尺寸 900 x 60 x 20 mm', '斜坡垫1条'],
+    contentBody: 'Measure the gap first. The package includes one rubber ramp.' };
+  const saved = { ruleHashes: {}, facts: [], main: image, gallery: [image], aplus: [image], gaps: ['packQuantity 待查'] };
+  const view = presentImagePlan(saved);
+  assert.deepEqual(view.aplus[0].overlay, ['900 x 60 x 20 mm']);
+  assert.deepEqual(view.aplus[0].overlayZh, ['尺寸 900 x 60 x 20 mm']);
+  assert.equal(view.aplus[0].contentBody, 'Measure the gap first.');
+  assert.equal(view.aplus[0].negativePrompt, 'watermark, stray items');
+  const verified = presentImagePlan({ ...saved, facts: [{ id: 'sku.pack_quantity' }] });
+  assert.deepEqual(verified.aplus[0].overlay, image.overlay);
 });
 
 test('Skill report keeps source, bilingual preview and grouped bullet fields independently copyable', () => {

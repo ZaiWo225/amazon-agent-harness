@@ -545,9 +545,16 @@ window.__ModuleLoader__.load({
         return h('details', { key: image.id, open: image.id === 'main-1', style: { padding: '8px 0', borderBottom: '1px solid #e0e6dc' } },
           h('summary', null, name + ' ' + (index + 1) + ' · ' + image.title),
           label('买家问题', image.question), label('场景', image.scene), label('镜头与构图', image.shot),
+          image.mapping && label('参考范围', image.mapping),
+          image.difference && label('视觉表达', image.difference),
+          image.layoutSize && label('设计画幅', image.layoutSize),
           label('视觉顺序', image.visualOrder), label('前后图衔接', image.transition),
           h('strong', null, '素材需求'), list(image.assets),
           h('strong', null, '叠加文案'), image.overlay.length ? list(image.overlay) : h('p', null, '无叠加文案'),
+          image.overlayZh?.length > 0 && label('中文对照', image.overlayZh.join(' · ')),
+          image.contentTitle && label('A+ 标题', image.contentTitle),
+          image.contentBody && label('A+ 正文', image.contentBody),
+          image.altText && label('替代文本', image.altText),
           image.factIds.length > 0 && h('details', null, h('summary', null, '本图引用的商品事实'), list(image.factIds, id => {
             const fact = facts.get(id);
             return [fact.label, String(fact.value), fact.source.version && '档案 v' + fact.source.version,
@@ -568,6 +575,7 @@ window.__ModuleLoader__.load({
       return h('div', null,
         h('h3', null, '逐图内容和提示词'),
         h('p', null, report.summary),
+        report.visualDirection && label('整套视觉方向', report.visualDirection),
         h('p', null, '叠加文案语言 ' + report.overlayLanguage + ' · 词库修订 ' + report.keywordRevision +
           (report.listingVersion ? ' · 已参考保存的 Listing' : '') + (report.competitorVersion ? ' · 已参考竞品报告' : '')),
         h('h4', null, '主图'), card(report.main, 0, '主图'),
@@ -594,6 +602,7 @@ window.__ModuleLoader__.load({
       });
       const [report, setReport] = React.useState(null);
       const [option, setOption] = React.useState(config.initial);
+      const [aplusCount, setAplusCount] = React.useState(7);
       const [busy, setBusy] = React.useState(true);
       const [ready, setReady] = React.useState(false);
       const [error, setError] = React.useState('');
@@ -607,7 +616,10 @@ window.__ModuleLoader__.load({
           if (controller.signal.aborted) return;
           setReport(result.report);
           setReady(true);
-          if (result.report) setOption(result.report[config.optionsKey] ?? config.initial);
+          if (result.report) {
+            setOption(result.report[config.optionsKey] ?? config.initial);
+            setAplusCount(result.report.aplusCount ?? 7);
+          }
         }).catch(failure => {
           if (!controller.signal.aborted) setError(failure.message);
         }).finally(() => {
@@ -617,14 +629,15 @@ window.__ModuleLoader__.load({
       }, [path]);
       async function generate() {
         const expectedVersion = report?.version ?? null;
-        const key = JSON.stringify([expectedVersion, option]);
+        const imageOptions = workflow === 'images' ? { aplusCount } : {};
+        const key = JSON.stringify([expectedVersion, option, imageOptions]);
         if (lastRequest.current?.key !== key) lastRequest.current = { key, id: crypto.randomUUID() };
         const signal = lifetime.current;
         setBusy(true);
         setError('');
         setMessage('');
         try {
-          const result = await commerceRequest(path, { expectedVersion, [config.optionsKey]: option,
+          const result = await commerceRequest(path, { expectedVersion, [config.optionsKey]: option, ...imageOptions,
             operationId: lastRequest.current.id }, signal);
           if (signal.aborted) return;
           setReport(result.report);
@@ -640,6 +653,9 @@ window.__ModuleLoader__.load({
           h('label', null, config.optionLabel + ' ', h('select', { value: option, disabled: busy,
             onChange: event => setOption(config.choices[event.target.selectedIndex][0]) },
           config.choices.map(([value, label]) => h('option', { key: value, value }, label)))),
+          workflow === 'images' && h('label', null, 'A+ 图数量 ', h('select', { value: aplusCount, disabled: busy,
+            onChange: event => setAplusCount(Number(event.target.value)) },
+          [4, 5, 6, 7].map(value => h('option', { key: value, value }, String(value))))),
           h('button', { type: 'button', style: actionStyle, disabled: busy || !ready, onClick: generate }, '生成并保存' + config.label)),
         busy && h('p', { role: 'status' }, '正在处理' + config.label + '…'),
         error && h('p', { role: 'alert' }, error),

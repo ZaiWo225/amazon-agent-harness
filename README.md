@@ -22,7 +22,7 @@
 
 在 SKU 行点击「打开广告架构」，可按站点词库、Listing 和竞品证据生成 Sponsored Products 方案。见 [广告架构操作](docs/DELIVERY.md#商品页广告架构)。
 
-在 SKU 行点击「打开图片规划」，可生成主图、所选数量的副图和七个 A+ 模块的逐图需求，并复制每张图的正负生图提示词。见 [图片规划操作](docs/DELIVERY.md#商品页图片规划)。
+在 SKU 行点击「打开图片规划」，可生成一张主图、所选数量的副图及 4–7 个 A+ 模块的逐图需求，并复制每张图的正负生图提示词。设置 `AMAZON_IMAGE_PLANNING_RULES` 和 `AMAZON_IMAGE_PROMPT_RULES` 可加载本机两份制作规则，另输出视觉方向、参考范围、设计画幅、中英叠加文案及 A+ 上传文本。见 [图片规划操作](docs/DELIVERY.md#商品页图片规划)。
 
 PostgreSQL 试运行通过同一个原生聊天入口连接隔离数据库。使用指定试验数据库的 `AMAZON_P1_DATABASE_URL` 后运行 `./start-p0.ps1 -PostgresPilot`。进度与复验方式见 [PostgreSQL 合成闭环](docs/POSTGRES-PILOT-2026-11-24.md)。
 
