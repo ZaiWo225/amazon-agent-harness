@@ -1,5 +1,7 @@
 # Amazon Agent Harness
 
+日常使用请先看 [产品使用说明与功能介绍](docs/USER-GUIDE.md)。
+
 接手开发请先看 [项目交接](docs/HANDOFF.md)，试用和复验步骤见 [项目交付说明](docs/DELIVERY.md)。
 
 从 [项目介绍](docs/PROJECT-OVERVIEW.md) 了解项目目标、原版与迁移版功能、架构和技术选型、数据迁移、验收结果及本地运行方式。
