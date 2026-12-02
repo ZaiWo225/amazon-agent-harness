@@ -36,8 +36,8 @@
 
 ## 3. 接收和运行
 
-1. 在 Windows 准备 Node.js 24.9.0 或以上，并在仓库根目录运行 `npm ci`。本次测试使用 Node.js 24.14.0。仓库迁到其他目录时，更新 [配置文件中的插件路径](../probe.patch.yml)。
-2. 在隔离 PostgreSQL 实例准备演练数据库，使用 `amazon_quantity_rehearsal` 或带字母数字后缀的命名。通过私有配置设置 `AMAZON_MIGRATION_DATABASE_URL`，将已核验的 SQLite 导出包导入。导入命令与导出准备见 [迁移操作说明](LEGACY-DATA-REHEARSAL-2026-11-24.md)。
+1. 将项目包解压到本地，在 Windows 准备 Node.js 24.9.0 或以上，再在解压目录运行 `npm ci`。插件和固定 Skill 随项目包提供，无需原版仓库。 [启动说明](../README.md#安装与启动)
+2. 在隔离 PostgreSQL 实例准备演练数据库，使用 `amazon_quantity_rehearsal` 或带字母数字后缀的命名。通过私有配置设置 `AMAZON_MIGRATION_DATABASE_URL`，在解压目录运行 `node scripts/legacy-data.mjs import "<单独收到的私有数据包目录>"`。接收方只需私有导出包即可导入。 [导出准备与导入说明](LEGACY-DATA-REHEARSAL-2026-11-24.md)
 3. 将 `AMAZON_QUANTITY_DATABASE_URL` 指向该演练库，将 `AMAZON_QUANTITY_SOURCE_SCHEMA` 设为导入结果中的 `amazon_stage_<摘要>`。通过 Harness 原生设置或进程环境变量 `DEEPSEEK_API_KEY` 配置接收方的模型凭据。
 4. 运行以下命令，使用进程输出的本地认证链接进入网页。默认端口为 3085，业务写入发生在库内的 `amazon_quantity` schema。
 
@@ -45,7 +45,7 @@
 ./start-p0.ps1 -QuantityRehearsal
 ```
 
-如需先查看示例，可直接运行 `./start-p0.ps1` 打开默认端口 3081 的示例界面。查看迁入快照的只读目录时，为该模式配置 `AMAZON_LEGACY_DATABASE_URL` 和 `AMAZON_LEGACY_SCHEMA`。 [启动方式与模式](../README.md)
+如需先查看示例，可直接运行 `./start-p0.ps1` 打开默认端口 3081 的示例界面。端口已被占用时，可追加 `-Port 3089` 或指定另一空闲端口。查看迁入快照的只读目录时，为该模式配置 `AMAZON_LEGACY_DATABASE_URL` 和 `AMAZON_LEGACY_SCHEMA`。 [启动方式与模式](../README.md)
 
 ## 4. 接收验收步骤
 
@@ -54,7 +54,7 @@
 3. 检查保存收据中的旧值、新值、修订号和档案版本。重新打开同一产品页，查看显示的新值。如有数据库核验权限，从 `amazon_quantity.agent_facts` 对照数量与修订，从 `quantity_receipts` 和 `archive_edit_receipts` 核对操作和档案版本。
 4. 在产品页点击「查看产品档案」，核对当前版。有上一版时，可切换查看原值，并展开「档案原文」核对来源。
 5. 在同一会话发送步骤 1 记录的命令，核对是否取回原收据。检查同产品其余 SKU 和其他产品的数量是否保持原值。
-6. 如需复跑自动化测试，将 `AMAZON_MIGRATION_TEST_LEGACY_APP` 指向原版的 `app` 目录，将 `AMAZON_P1_TEST_DATABASE_URL` 指向支持创建临时测试库的独立 PostgreSQL，再执行 `node --test`。
+6. 接收方可通过网页执行前五项验收。开发方复跑自动化测试时，请按 [交接文档](HANDOFF.md#4-接手后怎么运行) 设置测试环境，并限定测试范围为当前项目的 `tests/`。
 
 若遇到修订过期，先重新读取目标 SKU 当前值。若提示会话范围不符，从正确的 SKU 行另开对话。若提示档案冲突、已删除或内容异常，先核对档案状态。 [操作与异常实例](SKU-QUANTITY-REHEARSAL-2026-11-30.md)
 

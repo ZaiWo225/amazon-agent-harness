@@ -1,8 +1,8 @@
 - insert:
     - id: amazon-execution-policy
-      name: 'E:/AI-Workspace/amazon-agent-harness/src/execution-policy.mjs'
+      name: './src/execution-policy.mjs'
     - id: amazon-p0-synthetic
-      name: 'E:/AI-Workspace/amazon-agent-harness/src/plugin.mjs'
+      name: './src/plugin.mjs'
 - id: session-telemetry-otel
   config:
     mode: DISABLED

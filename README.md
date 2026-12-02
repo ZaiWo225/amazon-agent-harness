@@ -36,16 +36,18 @@ SKU 包装数量修改使用独立演练模式。打开「数据管理」，在�
 
 ## 安装与启动
 
-Node >=24.9.0；本机验证 Node 24.14.0。上游及依赖版本见 upstream.json 和 package-lock.json。
+接收方解压完整项目包后，在 Windows 安装 Node.js 24.9.0 或以上，再在解压目录打开 PowerShell。插件和固定 Skill 随包交付，解压位置任意，无需原版仓库或额外安装 Skill。上游及依赖版本见 `upstream.json` 和 `package-lock.json`。
 
 ```powershell
 npm ci
 ./start-p0.ps1
 ```
 
-本地端口为 3081，打开进程输出的带本地认证 token 的 URL；不要分享这个 URL。运行目录为本项目 `.harness-home`，首次建立专用 amazon-p0 Profile。启动脚本关闭会话遥测，使用原生 Web 和外部插件 overlay。overlay 当前使用本机绝对路径，移动目录后需要更新。
+上述命令启动基础示例，默认端口为 3081。打开进程输出的本地认证链接，妥善保管其中的 token。首次启动会在解压目录内的 `.harness-home` 创建专用 Profile。插件路径以 `probe.patch.yml` 所在位置为基准。
 
-模型需要调用进程的 `DEEPSEEK_API_KEY`，或按 Harness 原生模型设置配置。现有验证进程从原项目私有模型配置中只读取 API key 并通过进程环境传入；没有提交或打印密钥。新终端不会自动继承该配置，启动脚本不会自动读取原项目凭据。
+要使用产品库及运营功能，在独立 PostgreSQL 中导入单独交接的私有产品数据包，配置导入结果对应的数据库和 schema，然后启动 `./start-p0.ps1 -QuantityRehearsal`。模型使用接收方在 Harness 原生设置中配置的凭据，或当前终端的 `DEEPSEEK_API_KEY`。见 [接收和运行](docs/DELIVERY.md#3-接收和运行)。
+
+交付程序时，在仓库根目录执行 `git archive --format=zip -o amazon-agent-harness.zip HEAD`，打包已提交的项目文件及固定 Skill。数据库、业务资料、附件、账号凭据及会话按需私下另行交接。
 
 ## P0 早期验收记录
 

@@ -38,7 +38,7 @@
 
 ## 4. 接手后怎么运行
 
-1. 在迁移版仓库确认 Git 状态。安装 Node.js 24.9.0 或以上，在仓库根目录运行 `npm ci`。如果移动了仓库位置，更新运行配置中的插件路径。 [运行配置](../probe.patch.yml)
+1. 安装 Node.js 24.9.0 或以上，在迁移版仓库或交付包的解压目录运行 `npm ci`。插件和固定 Skill 随项目提供，启动可直接使用包内配置。 [运行配置](../probe.patch.yml)
 2. 用专用 PostgreSQL 演练库导入已校验的私有导出包。将 `AMAZON_QUANTITY_DATABASE_URL` 指向演练库，`AMAZON_QUANTITY_SOURCE_SCHEMA` 指向相应的 `amazon_stage_<摘要>`。需要运行真实模型时，使用 Harness 原生设置或启动进程的 `DEEPSEEK_API_KEY`。 [数据准备和配置](DELIVERY.md#3-接收和运行)
 3. 运行 `./start-p0.ps1 -QuantityRehearsal`。用进程输出的本地认证链接打开网页，默认端口 3085。在「数据管理」打开演练产品，复查英国站关键词的导入、分类和读回。只看基础示例时可以运行 `./start-p0.ps1`，默认端口 3081。 [启动与复验](DELIVERY.md#4-接收验收步骤)
 4. 复跑自动化时，将 `AMAZON_MIGRATION_TEST_LEGACY_APP` 指向原仓库的 `app`，将 `AMAZON_P1_TEST_DATABASE_URL` 指向可创建临时数据库的专用测试实例，再执行下面的命令。
