@@ -12,6 +12,7 @@ const keywordMigration = new URL('../sql/005-keyword-library.sql', import.meta.u
 const listingMigration = new URL('../sql/006-product-listings.sql', import.meta.url);
 const competitorMigration = new URL('../sql/007-competitor-analysis.sql', import.meta.url);
 const workflowMigration = new URL('../sql/008-sku-workflow-reports.sql', import.meta.url);
+const productWorkflowMigration = new URL('../sql/009-product-workflows.sql', import.meta.url);
 const tables = ['workspaces', 'products', 'skus', 'agent_facts', 'management_trash', 'assets',
   'artifacts', 'tasks', 'artifact_versions', 'archive_edit_receipts'];
 const identifier = '[a-zA-Z0-9_-]{1,80}';
@@ -31,7 +32,7 @@ export function parseQuantityCommand(raw) {
 export async function initializeQuantityRehearsal(pool, sourceSchema) {
   if (!/^amazon_stage_[a-f0-9]{24}$/.test(sourceSchema ?? '')) throw new Error('Invalid migration stage');
   const migrations = await Promise.all(
-    [chatMigration, archiveMigration, keywordMigration, listingMigration, competitorMigration, workflowMigration]
+    [chatMigration, archiveMigration, keywordMigration, listingMigration, competitorMigration, workflowMigration, productWorkflowMigration]
       .map(file => readFile(file, 'utf8')));
   const ddl = await readFile(migration, 'utf8');
   return transaction(pool, async db => {

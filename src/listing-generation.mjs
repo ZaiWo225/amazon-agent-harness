@@ -266,8 +266,11 @@ export function createListingGenerator(pool, complete, { readCompetitors, writin
 
   return async function generate(scope, { unbranded = false, signal, family = false } = {}) {
     const options = { unbranded, signal };
-    if (!family) return generateDraft(await readListingContext(pool, scope), options, 'single');
+    if (!family && scope.sku !== null) return generateDraft(await readListingContext(pool, scope), options, 'single');
     const contexts = await readListingFamily(pool, scope);
+    if (scope.sku === null && contexts.length === 1) {
+      return { ...await generateDraft(contexts[0], options, 'single'), scope };
+    }
     if (contexts.length < 2) throw new ListingContextError('整款 Listing 需要至少两个有效 SKU。', 409);
     const [primary, ...siblings] = contexts;
     const sharedFacts = primary.facts.filter(fact => !fact.id.startsWith('sku') && siblings.every(context =>
@@ -294,6 +297,7 @@ export function createListingGenerator(pool, complete, { readCompetitors, writin
     const overview = overviewSource && !findUnverifiedClaim(overviewSource, excluded) ? overviewSource : null;
     return {
       ...draft,
+      scope,
       document: { ...draft.document, parent: parent.document.variants[0],
         ...(overview && { overview }),
         variants: children.map(child => child.document.variants[0]) },
@@ -314,7 +318,7 @@ export function listingGenerationHandler(generate) {
       try { body = JSON.parse(text); } catch { return json({ error: '写作请求格式无效。' }, 400); }
       if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: '写作请求格式无效。' }, 400);
       if (active) return json({ error: '已有 Listing 草稿正在生成，请稍后再试。' }, 429);
-      const { workspace, product, sku, country, unbranded, family } = body;
+      const { workspace, product, sku = null, country, unbranded, family } = body;
       active = true;
       try {
         return json(await generate({ workspace, product, sku, country },

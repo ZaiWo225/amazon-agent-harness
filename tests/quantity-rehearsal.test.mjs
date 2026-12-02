@@ -116,6 +116,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       assert.equal((await importLegacy(pool, bundle)).replay, true);
       await checkListingFamily(pool);
       await checkPinnedKeywordClassification(pool);
+      await checkSharedOperations(pool);
     } finally {
       if (pool) await pool.end();
       try {
@@ -356,6 +357,90 @@ async function checkListingVersions(pool, draft) {
     expectedVersion: second.version });
   assert.deepEqual(await reopened.read(scope), { candidate: null, current: third, previous: second });
   assert.deepEqual(await reopened.read(wrongSite), { candidate: null, current: null, previous: null });
+}
+
+async function checkSharedOperations(pool) {
+  const scope = { workspace: 'w2', product: 'p2', sku: null, country: 'UK' };
+  const firstSku = { ...scope, sku: 'family-sibling' };
+  const secondSku = { ...scope, sku: 's2' };
+  const listings = createProductListingStore(pool);
+  const legacy = (await listings.read(firstSku)).current;
+  const otherListing = (await listings.read(secondSku)).current;
+  assert.equal((await listings.read(scope)).current.version, legacy.version);
+  await assert.rejects(listings.read({ ...scope, workspace: 'w' }), { status: 404 });
+  const generate = createListingGenerator(pool, async (_system, input) => {
+    const { sku } = JSON.parse(input);
+    return { model: { name: 'test' }, raw: JSON.stringify({
+      title: 'Example Brand Aluminium Planter' + (sku ? ' ' + sku : ''),
+      highlights: 'Indoor planter', bullets: ['One', 'Two', 'Three', 'Four', 'Five'],
+      description: 'An aluminium planter.', searchTerms: '', factIds: ['product.brand', 'common_facts[0]'], keywordKeys: [], pending: [],
+      zh: { title: '花盆', highlights: '室内用', bullets: ['一', '二', '三', '四', '五'], description: '室内铝质花盆' },
+    }) };
+  });
+  const route = listingGenerationHandler(async (target, options) => listings.recordCandidate(await generate(target, options)));
+  const response = await route(new Request('http://localhost/api/commerce/listing-generate', {
+    method: 'POST', body: JSON.stringify({ workspace: scope.workspace, product: scope.product, country: scope.country }),
+  }));
+  const candidate = await response.json();
+  assert.equal(response.status, 200, candidate.error);
+  assert.equal(candidate.scope.sku, null);
+  assert.deepEqual(candidate.document.variants.map(item => item.sku), ['OTHER', 'TARGET']);
+  assert.ok(candidate.document.parent);
+  const save = { action: 'save', saveId: randomUUID(), generationId: candidate.generationId,
+    expectedVersion: legacy.version, variant: candidate.document.variants[0] };
+  const [saved, replay] = await Promise.all([listings.edit(scope, save), listings.edit(scope, save)]);
+  assert.deepEqual(saved, replay);
+  assert.equal((await listings.read(scope)).previous.version, legacy.version);
+  assert.equal((await listings.read(firstSku)).current.version, legacy.version);
+  assert.equal((await listings.read(secondSku)).current.version, otherListing.version);
+  assert.equal((await listings.readForSku(secondSku)).current.version, saved.version);
+  assert.equal((await listings.read({ ...scope, country: 'DE' })).current, null);
+
+  const quote = 'Indoor aluminium flower container.';
+  const competitors = createCompetitorAnalysis(pool, async (_system, input) => {
+    const payload = JSON.parse(input);
+    assert.deepEqual(payload.skuCodes, ['OTHER', 'TARGET']);
+    assert.ok(payload.facts.some(fact => fact.value === 'Aluminium'));
+    assert.ok(!payload.facts.some(fact => fact.id.startsWith('sku') || fact.value === '90 cm'));
+    return { model: { name: 'test' }, raw: JSON.stringify({
+      competitors: [{ asin: 'B0SYNTH001', tier: 'A', positioning: '同类', quote, action: '对照共用说明' }],
+      findings: [{ asin: 'B0SYNTH001', kind: 'opportunity', dimension: '材质', comparison: '均为铝质',
+        quote, action: '说明材质', factIds: ['common_facts[0]'] }],
+      gaps: [],
+    }) };
+  });
+  const legacyCompetitor = await competitors.read(secondSku);
+  assert.equal((await competitors.read(scope)).version, legacyCompetitor.version);
+  const report = await competitors.generate(scope, {
+    operationId: randomUUID(), expectedVersion: legacyCompetitor.version,
+    sources: [{ url: 'https://www.amazon.co.uk/dp/B0SYNTH001', evidence: quote }],
+  });
+  assert.deepEqual(await competitors.readForSku(firstSku), JSON.parse(JSON.stringify(report)));
+  assert.deepEqual(await competitors.readForSku(secondSku), JSON.parse(JSON.stringify(report)));
+  assert.deepEqual(await competitors.read(secondSku), legacyCompetitor);
+
+  const ads = createAdArchitecture(pool, async (_system, input) => {
+    const payload = JSON.parse(input);
+    assert.deepEqual(payload.skuCodes, ['OTHER', 'TARGET']);
+    assert.equal(payload.listing.title, saved.document.parent.titlePart1);
+    assert.equal(payload.productTargets[0].quote, quote);
+    return { model: { name: 'test' }, raw: JSON.stringify({ groups: [], productTargets: [], gaps: [] }) };
+  }, { readCompetitors: competitors.read, readListing: listings.read });
+  const legacyAds = await ads.read(secondSku);
+  assert.equal((await ads.read(scope)).version, legacyAds.version);
+  const request = { operationId: randomUUID(), expectedVersion: legacyAds.version };
+  const plan = await ads.generate(scope, request);
+  assert.deepEqual(await ads.generate(scope, request), JSON.parse(JSON.stringify(plan)));
+  assert.equal(plan.listingVersion, saved.version);
+  assert.equal(plan.competitorVersion, report.version);
+  assert.equal((await ads.read(secondSku)).version, legacyAds.version);
+  assert.equal(await ads.read({ ...scope, country: 'DE' }), null);
+  await assert.rejects(ads.generate(scope, { ...request, operationId: randomUUID() }), { status: 409 });
+  const { rows } = await pool.query(`
+    SELECT (SELECT count(*)::int FROM amazon_quantity.product_listings WHERE sku_id IS NULL) AS listings,
+      (SELECT count(*)::int FROM amazon_quantity.competitor_analysis WHERE sku_id IS NULL) AS competitors,
+      (SELECT count(*)::int FROM amazon_quantity.sku_workflow_reports WHERE sku_id IS NULL) AS ads`);
+  assert.deepEqual(rows[0], { listings: 1, competitors: 1, ads: 1 });
 }
 
 async function checkCompetitorAnalysis(pool) {

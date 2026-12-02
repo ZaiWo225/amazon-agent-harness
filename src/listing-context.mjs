@@ -17,9 +17,26 @@ const inScope = (row, code) => Array.isArray(row.sku_codes) &&
 
 export async function readListingTarget(db, scope, { lock = false } = {}) {
   const { workspace, product, sku, country } = scope;
-  if (![workspace, product, sku].every(id => typeof id === 'string' && id.trim() && id.length <= 200)
+  const ids = sku === null ? [workspace, product] : [workspace, product, sku];
+  if (!ids.every(id => typeof id === 'string' && id.trim() && id.length <= 200)
     || !keywordCountries.includes(country)) {
     throw new ListingContextError('项目、产品、SKU 或站点无效。', 400);
+  }
+  if (sku === null) {
+    const { rows: [target] } = await db.query(`
+      SELECT p.name AS product_name FROM amazon_quantity.products p
+      JOIN amazon_quantity.workspaces w ON w.id = p.workspace_id
+      WHERE w.id = $1 AND p.id = $2 AND NOT EXISTS (
+        SELECT 1 FROM amazon_quantity.management_trash t
+        WHERE (t.kind = 'workspace' AND t.entity_id = w.id) OR (t.kind = 'product' AND t.entity_id = p.id))
+      ${lock ? 'FOR UPDATE OF p' : ''}`, [workspace, product]);
+    if (!target) throw new ListingContextError('在指定项目中找不到可用的产品。', 404);
+    const { rows } = await db.query(`
+      SELECT s.id, s.code FROM amazon_quantity.skus s WHERE s.product_id = $1
+      AND NOT EXISTS (SELECT 1 FROM amazon_quantity.management_trash t WHERE t.kind = 'sku' AND t.entity_id = s.id)
+      ORDER BY s.code, s.id`, [product]);
+    if (!rows.length) throw new ListingContextError('此产品暂无有效 SKU。', 409);
+    return { ...target, skus: rows };
   }
   const { rows: [target] } = await db.query(`
     SELECT p.name AS product_name, s.code AS sku_code, f.pack_quantity::int, f.source, f.revision
@@ -62,7 +79,7 @@ function readArchiveFacts(archive, { sku }, target, reference) {
   }
 
   const variants = Array.isArray(archive.skus) ? archive.skus : [];
-  const matches = variants.filter(row => row?.id === sku);
+  const matches = sku === null ? [] : variants.filter(row => row?.id === sku);
   if (matches.length > 1 || (matches[0]?.code && matches[0].code !== target.sku_code)) {
     throw new ListingContextError('档案中的 SKU 标识有冲突，请核对档案。', 409);
   }
@@ -78,7 +95,9 @@ function readArchiveFacts(archive, { sku }, target, reference) {
   }
   if (Array.isArray(archive.common_facts)) {
     for (const [index, row] of archive.common_facts.entries()) {
-      if (row?.status === 'confirmed' && inScope(row, target.sku_code) && present(row.field) && present(row.value)) {
+      const applies = sku === null ? Array.isArray(row?.sku_codes) && row.sku_codes.length === 0 :
+        row && inScope(row, target.sku_code);
+      if (row?.status === 'confirmed' && applies && present(row.field) && present(row.value)) {
         add(`common_facts[${index}]`, row.field, row.value, row, row.manual_edit);
       }
     }
@@ -89,6 +108,11 @@ function readArchiveFacts(archive, { sku }, target, reference) {
 async function readContext(db, scope, includeAllKeywords) {
   const { workspace, product, sku, country } = scope;
   const target = await readListingTarget(db, scope);
+  if (target.skus?.length === 1) {
+    const [only] = target.skus;
+    const context = await readContext(db, { ...scope, sku: only.id }, includeAllKeywords);
+    return { ...context, scope, skuCode: undefined, skuCodes: [only.code] };
+  }
   const snapshot = await readProductArchive(db, 'amazon_quantity', workspace, product, { includeArtifactId: true });
   const [current] = snapshot.versions;
   if (current?.content === null) throw new ListingContextError('档案过大，无法读取写作资料。', 409);
@@ -112,6 +136,7 @@ async function readContext(db, scope, includeAllKeywords) {
   if (!keywords.length) pending.push({ kind: 'missing', text: '补充该站点可供文案使用的关键词。' });
 
   return { scope: { workspace, product, sku, country }, productName: target.product_name, skuCode: target.sku_code,
+    ...(target.skus && { skuCodes: target.skus.map(row => row.code) }),
     archive: reference, facts, keywordRevision: library.revision, keywords, pending };
 }
 
@@ -125,6 +150,13 @@ export function readListingContext(pool, scope, { includeAllKeywords = false } =
 export function readListingFamily(pool, scope) {
   return transaction(pool, async db => {
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+    if (scope.sku === null) {
+      const { skus } = await readListingTarget(db, scope);
+      if (skus.length > 12) throw new ListingContextError('整款 Listing 最多支持 12 个有效 SKU。', 409);
+      const contexts = [];
+      for (const row of skus) contexts.push(await readContext(db, { ...scope, sku: row.id }, false));
+      return contexts;
+    }
     const primary = await readContext(db, scope, false);
     const { rows } = await db.query(`
       SELECT id FROM amazon_quantity.skus s WHERE product_id = $1 AND id <> $2

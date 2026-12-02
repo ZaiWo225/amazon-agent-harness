@@ -42,7 +42,7 @@ export async function apply(ctx) {
     });
     const classifier = createKeywordClassifier(pool,
       harnessTextCompletion(ctx, { maxTokens: 10_000, direct: true }), byWorkflow.keywords);
-    const generateListing = createListingGenerator(pool, complete, { readCompetitors: competitors.read, writingSkill });
+    const generateListing = createListingGenerator(pool, complete, { readCompetitors: competitors.readForSku, writingSkill });
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/operation-guides', methods: ['GET'], requestBody: 'buffered',
       fetch: request => {
@@ -73,7 +73,7 @@ export async function apply(ctx) {
       fetch: skuWorkflowHandler(createImagePlanning(pool, harnessTextCompletion(ctx, {
         maxTokens: 16_000, maxOutputBytes: 48_000, timeoutMs: 120_000, direct: true,
       }), {
-        readCompetitors: competitors.read, readListing: listings.read, rules: imageRules, writingSkill,
+        readCompetitors: competitors.readForSku, readListing: listings.readForSku, rules: imageRules, writingSkill,
       }), '暂时无法读取或生成图片方案。'),
     }));
     ctx.effect(() => ctx.connection.fetch.register({

@@ -6,17 +6,24 @@ import { transaction } from './postgres-products.mjs';
 const parameters = ({ workspace, product, sku, country }, workflow) => [workspace, product, sku, country, workflow];
 const isVersion = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
 
-export function skuWorkflowReports(pool, workflow) {
-  async function fromDatabase(db, scope) {
+export function skuWorkflowReports(pool, workflow, { productLevel = false } = {}) {
+  async function targetFor(db, scope, options) {
+    if (scope.sku === null && !productLevel) throw new ListingContextError('请选择图片规划使用的 SKU。', 400);
+    return readListingTarget(db, scope, options);
+  }
+  async function fromDatabase(db, scope, target) {
     const { rows: [row] } = await db.query(`SELECT report FROM amazon_quantity.sku_workflow_reports
-      WHERE workspace_id=$1 AND product_id=$2 AND sku_id=$3 AND country=$4 AND workflow=$5`, parameters(scope, workflow));
+      WHERE workspace_id=$1 AND product_id=$2 AND country=$4 AND workflow=$5
+        AND (sku_id IS NOT DISTINCT FROM $3::text OR sku_id=ANY($6::text[]))
+      ORDER BY (sku_id IS NULL) DESC, report->>'createdAt' DESC, sku_id LIMIT 1`,
+    [...parameters(scope, workflow), target.skus?.map(sku => sku.id) ?? []]);
     return row?.report ?? null;
   }
   async function read(scope) {
     return transaction(pool, async db => {
       await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-      await readListingTarget(db, scope);
-      return fromDatabase(db, scope);
+      const target = await targetFor(db, scope);
+      return fromDatabase(db, scope, target);
     });
   }
   function verify(report, operationId, expectedVersion, inputHash) {
@@ -45,8 +52,8 @@ export function skuWorkflowReports(pool, workflow) {
       const result = await build();
       const report = { ...result, scope, version: operationId, inputHash, createdAt: new Date().toISOString() };
       return transaction(pool, async db => {
-        await readListingTarget(db, scope, { lock: true });
-        const live = await fromDatabase(db, scope);
+        const target = await targetFor(db, scope, { lock: true });
+        const live = await fromDatabase(db, scope, target);
         if (verify(live, operationId, expectedVersion, inputHash)) return live;
         signal?.throwIfAborted();
         await db.query(`INSERT INTO amazon_quantity.sku_workflow_reports

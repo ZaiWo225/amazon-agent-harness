@@ -78,7 +78,7 @@ function campaignsFor(plan, scope, skuCode) {
 }
 
 export function createAdArchitecture(pool, complete, { readCompetitors, readListing, rule }) {
-  const reports = skuWorkflowReports(pool, 'sponsored-products');
+  const reports = skuWorkflowReports(pool, 'sponsored-products', { productLevel: true });
   return {
     read: reports.read,
     async generate(scope, request, signal) {
@@ -117,18 +117,19 @@ export function createAdArchitecture(pool, complete, { readCompetitors, readList
           });
         }
         const current = listing.current;
+        const copy = (scope.sku === null ? current?.document.parent : null) ?? current?.document.variants[0];
         const input = JSON.stringify({
-          product: context.productName, sku: context.skuCode, country: scope.country,
+          product: context.productName, sku: context.skuCode, skuCodes: context.skuCodes, country: scope.country,
           facts: context.facts.map(({ label, value }) => ({ label, value })),
-          listing: current ? { title: current.document.variants[0].titlePart1,
-            bullets: current.document.variants[0].bullets.map(bullet => bullet.text) } : null,
+          listing: copy ? { title: copy.titlePart1, bullets: copy.bullets.map(bullet => bullet.text) } : null,
           keywords: candidates.map(({ id, term, category }) => ({ id, term, category })),
           productTargets: [...eligibleTargets.values()].map(({ asin, quote }) => ({ asin, quote })),
         });
         if (Buffer.byteLength(input) > 65_000) fail('广告输入过长，请先整理已确认资料或关键词。', 413);
         if (!candidates.length && !eligibleTargets.size) fail('请先导入可用于定向的关键词或整理直接竞品证据。', 409);
         signal?.throwIfAborted();
-        const { raw, model } = await complete(rulePrompt(system, rule), input, signal);
+        const instructions = scope.sku === null ? system + '\n按 skuCodes 所列变体规划一套共用活动，使用共用商品事实与站点词，确认投放资格后再选实际投放子体。' : system;
+        const { raw, model } = await complete(rulePrompt(instructions, rule), input, signal);
         const plan = parsePlan(raw, candidates, eligibleTargets);
         const gaps = [...plan.gaps];
         if (!current) gaps.push('确认该站点可投放的 Listing 和 ASIN。');
@@ -136,9 +137,10 @@ export function createAdArchitecture(pool, complete, { readCompetitors, readList
         gaps.push('投放前确认 SKU 上架资格、日预算和初始竞价。');
         return {
           ...(rule && { ruleSet: rule.stamp }),
-          model, productName: context.productName, skuCode: context.skuCode, keywordRevision: context.keywordRevision, negativeMatch,
+          model, productName: context.productName, skuCode: context.skuCode, skuCodes: context.skuCodes,
+          keywordRevision: context.keywordRevision, negativeMatch,
           listingVersion: current?.version ?? null, competitorVersion: competitor?.version ?? null, archive: context.archive,
-          campaigns: campaignsFor(plan, scope, context.skuCode), negatives, excluded,
+          campaigns: campaignsFor(plan, scope, context.skuCode ?? context.productName), negatives, excluded,
           autoDecisions: [
             { match: 'close', status: 'test', reason: '优先验证高相关搜索意图。' },
             { match: 'loose', status: 'defer', reason: '先观察紧密匹配的搜索词，再扩展探索。' },

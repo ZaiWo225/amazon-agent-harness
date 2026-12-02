@@ -150,7 +150,7 @@ export function createImagePlanning(pool, complete, { readCompetitors, readListi
           rules ? reports.read(scope) : null,
         ]);
         const current = listing.current;
-        const variant = current?.document.variants[0];
+        const variant = current?.document.variants.find(item => item.sku === context.skuCode);
         const competitorRefs = competitorFindingReferences(competitor);
         const excludedClaims = scopedSkillSupplement(writingSkill, scope)?.unverifiedClaims;
         const confirmedFacts = context.facts.flatMap(({ id, label, value }) => {

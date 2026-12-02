@@ -105,9 +105,11 @@ function parseReport(raw, context, sources) {
 }
 
 export function createCompetitorAnalysis(pool, complete, { rule } = {}) {
-  const readReport = async (db, scope) => {
+  const readReport = async (db, scope, legacySkus = []) => {
     const { rows: [row] } = await db.query(`SELECT report FROM amazon_quantity.competitor_analysis
-      WHERE workspace_id=$1 AND product_id=$2 AND sku_id=$3 AND country=$4`, scopeKeys(scope));
+      WHERE workspace_id=$1 AND product_id=$2 AND country=$4
+        AND (sku_id IS NOT DISTINCT FROM $3::text OR sku_id=ANY($5::text[]))
+      ORDER BY (sku_id IS NULL) DESC, report->>'createdAt' DESC, sku_id LIMIT 1`, [...scopeKeys(scope), legacySkus]);
     return row?.report ?? null;
   };
   function verifyVersion(report, { operationId, expectedVersion }, inputHash) {
@@ -122,12 +124,21 @@ export function createCompetitorAnalysis(pool, complete, { rule } = {}) {
   async function read(scope) {
     return transaction(pool, async db => {
       await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-      await readListingTarget(db, scope);
-      return readReport(db, scope);
+      const target = await readListingTarget(db, scope);
+      return readReport(db, scope, target.skus?.map(sku => sku.id));
     });
   }
   return {
     read,
+    async readForSku(scope) {
+      if (scope.sku === null) return read(scope);
+      return transaction(pool, async db => {
+        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+        await readListingTarget(db, scope);
+        const shared = await readReport(db, { ...scope, sku: null });
+        return shared ?? readReport(db, scope);
+      });
+    },
     async generate(scope, body, signal) {
       if (!isVersion(body?.operationId) || !(body.expectedVersion === null || isVersion(body.expectedVersion))) {
         fail('竞品分析请求版本无效。');
@@ -138,22 +149,25 @@ export function createCompetitorAnalysis(pool, complete, { rule } = {}) {
       if (verifyVersion(current, body, inputHash)) return current;
       const context = await readListingContext(pool, scope);
       const input = JSON.stringify({
-        product: context.productName, sku: context.skuCode, country: scope.country, currency: scope.country === 'UK' ? 'GBP' : 'EUR',
+        product: context.productName, sku: context.skuCode, skuCodes: context.skuCodes, country: scope.country,
+        currency: scope.country === 'UK' ? 'GBP' : 'EUR',
         facts: context.facts.map(({ id, label, value }) => ({ id, label, value })),
         keywords: context.keywords.slice(0, 60).map(({ term, category }) => ({ term, category })),
         sources: sources.map(({ url, ...source }) => source),
       });
       if (Buffer.byteLength(input) > 65_000) fail('分析资料过长，请缩短摘录。', 413);
       signal?.throwIfAborted();
-      const { raw, model } = await complete(rulePrompt(system, rule), input, signal);
+      const instructions = scope.sku === null ? system + '\n为所有 skuCodes 共用的商品生成一份站点报告。仅以输入的共用事实对比，不把竞品规格推断为任何子体的规格。' : system;
+      const { raw, model } = await complete(rulePrompt(instructions, rule), input, signal);
       const result = parseReport(raw, context, sources);
       const report = { version: body.operationId, scope, inputHash, model, createdAt: new Date().toISOString(),
         ...(rule && { ruleSet: rule.stamp }),
-        productName: context.productName, skuCode: context.skuCode, archive: context.archive, facts: context.facts,
+        productName: context.productName, skuCode: context.skuCode, skuCodes: context.skuCodes,
+        archive: context.archive, facts: context.facts,
         keywordRevision: context.keywordRevision, sources, ...result };
       return transaction(pool, async db => {
-        await readListingTarget(db, scope, { lock: true });
-        const live = await readReport(db, scope);
+        const target = await readListingTarget(db, scope, { lock: true });
+        const live = await readReport(db, scope, target.skus?.map(sku => sku.id));
         if (verifyVersion(live, body, inputHash)) return live;
         signal?.throwIfAborted();
         await db.query(`INSERT INTO amazon_quantity.competitor_analysis (workspace_id,product_id,sku_id,country,report)
