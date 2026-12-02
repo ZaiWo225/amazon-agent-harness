@@ -82,10 +82,21 @@ const stripTags = value => value.replace(/<\/?b>|<br>/gu, '');
 const segment = (text, language) => [...new Intl.Segmenter(language, { granularity: 'sentence' }).segment(text)]
   .map(sentence => sentence.segment);
 
-export function fitSkillDescription(english, chinese) {
+export function fitSkillDescription(english, chinese, language = 'en-GB') {
   const en = english.split('<br><br>');
   const zh = chinese.split('<br><br>');
   if (en.length !== 6 || zh.length !== 6) return { english, chinese };
+
+  if (count(english) > 1800 && count(stripTags(english)) <= 1800) {
+    const removeInlineBold = (section) => {
+      const heading = section.match(/^<b>[^<>]+<\/b><br>/u)?.[0] ?? '';
+      return heading + section.slice(heading.length).replace(/<\/?b>/gu, '');
+    };
+    const compact = en.map(removeInlineBold).join('<br><br>');
+    if (count(compact) <= 1800) {
+      return { english: compact, chinese: zh.map(removeInlineBold).join('<br><br>') };
+    }
+  }
 
   function removeTail(index, minimumLines) {
     const left = en[index].split('<br>');
@@ -97,7 +108,7 @@ export function fitSkillDescription(english, chinese) {
       right.pop();
     } else {
       if (/[<>]/u.test(left[last] + right[last])) return false;
-      const leftSentences = segment(left[last], 'en-GB');
+      const leftSentences = segment(left[last], language);
       const rightSentences = segment(right[last], 'zh-CN');
       if (leftSentences.length < 2 || leftSentences.length !== rightSentences.length) return false;
       left[last] = leftSentences.slice(0, -1).join('').trim();
@@ -112,7 +123,7 @@ export function fitSkillDescription(english, chinese) {
   }
 
   while (count(en.join('<br><br>')) > 1800 &&
-      (removeTail(2, 1) || removeTail(1, 4) || removeTail(0, 1))) {
+      (removeTail(2, 1) || removeTail(1, 1) || removeTail(0, 1))) {
     // Keep six modules and trim only aligned introduction, feature and usage text.
   }
   return { english: en.join('<br><br>'), chinese: zh.join('<br><br>') };

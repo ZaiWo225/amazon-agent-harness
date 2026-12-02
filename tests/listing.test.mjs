@@ -58,6 +58,19 @@ test('Skill search terms fit the UTF-8 band from ordered candidates', () => {
   assert.throws(() => fitSkillSearchTerms(['plancher', 'entrée']), /不足 230/u);
 });
 
+test('Skill description can drop excess inline emphasis without changing German pack and dimension text', () => {
+  const section = '<b>Montage</b><br>' + '<b>Für passende Innentüren.</b> '.repeat(9);
+  const en = Array(6).fill(section).join('<br><br>');
+  const zh = Array(6).fill('<b>安装</b><br><b>适用于匹配的室内门。</b>').join('<br><br>');
+  assert.ok(en.length > 1800);
+  const fitted = fitSkillDescription(en, zh, 'de-DE');
+  validateSkillDescription(fitted.english, fitted.chinese);
+  const plain = value => value.replace(/<\/?b>/gu, '');
+  assert.equal(plain(fitted.english), plain(en));
+  assert.equal(plain(fitted.chinese), plain(zh));
+  assert.equal((fitted.english.match(/<b>Montage<\/b>/gu) ?? []).length, 6);
+});
+
 test('Skill description can shorten aligned usage text while keeping six sections and specifications', () => {
   const section = '<b>Practical notes</b><br>' + 'Example product information to check before use. '.repeat(5);
   const en = [section, section,

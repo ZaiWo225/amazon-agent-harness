@@ -7,6 +7,7 @@ import { findUnverifiedClaim, fitSkillDescription, fitSkillHighlights, fitSkillS
   scopedSkillSupplement, validateSkillDescription } from './listing-writing-skill.mjs';
 
 const languages = { UK: 'English (UK)', DE: 'Deutsch', ES: 'Español', FR: 'Français', IT: 'Italiano' };
+const descriptionLocales = { UK: 'en-GB', DE: 'de-DE', ES: 'es-ES', FR: 'fr-FR', IT: 'it-IT' };
 const searchStopWords = {
   UK: 'a an and as at by for from in into of on or the to with',
   DE: 'am an auf aus bei das dem den der die ein eine für im in mit oder und von zu',
@@ -151,7 +152,7 @@ function parseDraft(raw, context, keywords, brand, competitorRefs, role, skill) 
         highlights.split(',').length < 3 || highlights.split(',').length > 5) {
       throw draftError('请返回符合 Skill 格式的亮点、五点和中文描述。');
     }
-    const fitted = fitSkillDescription(descriptionHtml, descriptionZh);
+    const fitted = fitSkillDescription(descriptionHtml, descriptionZh, descriptionLocales[context.scope.country]);
     descriptionHtml = fitted.english;
     descriptionZh = fitted.chinese;
     validateSkillDescription(descriptionHtml, descriptionZh);
