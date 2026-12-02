@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { importLegacy } from '../scripts/legacy-data.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { exportLegacy, importLegacy } from '../scripts/legacy-data.mjs';
+import { appendLocalProductBundle } from '../scripts/append-local-product-bundle.mjs';
 import { archiveHandler, createMigratedCatalog } from '../src/migrated-catalog.mjs';
 import { openPostgres } from '../src/postgres-products.mjs';
 import { createQuantityService, initializeQuantityRehearsal, parseQuantityCommand, quantitySchema,
@@ -117,6 +119,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await checkListingFamily(pool);
       await checkPinnedKeywordClassification(pool);
       await checkSharedOperations(pool);
+      await checkLocalCatalogAppend(pool, root, bundle, stagingSchema);
     } finally {
       if (pool) await pool.end();
       try {
@@ -441,6 +444,52 @@ async function checkSharedOperations(pool) {
       (SELECT count(*)::int FROM amazon_quantity.competitor_analysis WHERE sku_id IS NULL) AS competitors,
       (SELECT count(*)::int FROM amazon_quantity.sku_workflow_reports WHERE sku_id IS NULL) AS ads`);
   assert.deepEqual(rows[0], { listings: 1, competitors: 1, ads: 1 });
+}
+
+async function checkLocalCatalogAppend(pool, root, seedBundle, stagingSchema) {
+  const into = join(root, 'shared-catalog');
+  await mkdir(into);
+  await cp(seedBundle, join(into, 'bundle'), { recursive: true });
+  const now = '2026-12-03';
+  const makeBundle = async (name, productName) => {
+    const source = join(root, name);
+    await mkdir(join(source, 'files'), { recursive: true });
+    const incoming = new DatabaseSync(join(source, 'app.sqlite3'));
+    try {
+      for (const filename of ['schema.sql', 'migration_2.sql', 'migration_3.sql', 'migration_4.sql', 'migration_5.sql']) {
+        incoming.exec(await readFile(join(legacyApp, filename), 'utf8'));
+      }
+      incoming.prepare('INSERT INTO workspaces VALUES (?,?,?,?)').run('append-w', 'Additional', 'active', now);
+      incoming.prepare('INSERT INTO products (id,workspace_id,name) VALUES (?,?,?)').run('append-p', 'append-w', productName);
+      incoming.exec("INSERT INTO skus (id,product_id,code,name) VALUES ('append-s','append-p','EXTRA','Extra SKU')");
+      const bytes = Buffer.from('New catalog source');
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      await writeFile(join(source, 'files', 'append.txt'), bytes);
+      incoming.prepare('INSERT INTO assets VALUES (?,?,?,?,?,?,?,?)')
+        .run('append-a', 'append-w', 'append.txt', 'text/plain', bytes.length, digest, 'append.txt', now);
+      incoming.exec('PRAGMA user_version=5');
+    } finally {
+      incoming.close();
+    }
+    const bundle = join(root, name + '-bundle');
+    await exportLegacy(source, bundle);
+    return bundle;
+  };
+  const before = await createProductListingStore(pool).read({ workspace: 'w2', product: 'p2', sku: null, country: 'UK' });
+  const incoming = await makeBundle('incoming-catalog', 'Additional product');
+  const results = await Promise.all([appendLocalProductBundle(pool, into, incoming, stagingSchema),
+    appendLocalProductBundle(pool, into, incoming, stagingSchema)]);
+  assert.deepEqual(results.map(result => result.replay).sort(), [false, true]);
+  const conflicting = await makeBundle('conflicting-catalog', 'Conflicting replacement');
+  await assert.rejects(appendLocalProductBundle(pool, into, conflicting, stagingSchema), { code: '23505' });
+  await initializeQuantityRehearsal(pool, stagingSchema);
+  const catalog = createMigratedCatalog(pool, quantitySchema);
+  assert.equal((await catalog.detail('append-w', 'append-p')).product.name, 'Additional product');
+  assert.deepEqual(await createProductListingStore(pool).read({ workspace: 'w2', product: 'p2', sku: null, country: 'UK' }), before);
+  const manifest = JSON.parse(await readFile(join(into, 'bundle', 'manifest.json'), 'utf8'));
+  const download = await openMigratedAttachments(join(into, 'bundle'), manifest.sqlite.sha256);
+  const asset = await catalog.attachment('append-w', 'append-p', 'append-a');
+  assert.equal(await (await download(asset)).text(), 'New catalog source');
 }
 
 async function checkCompetitorAnalysis(pool) {

@@ -47,6 +47,20 @@
 
 如需先查看示例，可直接运行 `./start-p0.ps1` 打开默认端口 3081 的示例界面。端口已被占用时，可追加 `-Port 3089` 或指定另一空闲端口。查看迁入快照的只读目录时，为该模式配置 `AMAZON_LEGACY_DATABASE_URL` 和 `AMAZON_LEGACY_SCHEMA`。 [启动方式与模式](../README.md)
 
+### 日常开发共用商品库
+
+首次按上面的流程导入并初始化后，保留同一数据库。在 `data/local-catalog/config.json` 保存 `databaseUrl`、`sourceSchema` 和 `port`，把对应的私有种子导出目录放到 `data/local-catalog/bundle`。启动时用：
+
+```powershell
+./start-p0.ps1 -LocalCatalog
+```
+
+今后每天用这个入口在同一个产品列表打开所有商品。模型使用该 Profile 的原生设置或启动终端的 `DEEPSEEK_API_KEY`。如有已核对的单品 Listing 补充词，可将其放在 `data/local-catalog/listing-terms.json`。
+
+新增商品时，准备一份只包含新增项目、商品和来源资料的已校验 v5 私有包，使用其独立 ID。运行 `node scripts/append-local-product-bundle.mjs "<新商品私有包目录>"` 后刷新产品列表。追加事务保留既有记录，同一份包可重跑，遇到重复 ID 或附件引用冲突时拒绝追加。这个命令用于追加产品、SKU、档案和附件。现有工作台产物留在共用库，其他独立验收库中的生成结果需单独迁移对账。
+
+共用库同时备份 PostgreSQL 和完整的 `data/local-catalog` 私有目录。新增附件也放在该目录的 `bundle/files`。合并前的两个验收库可留作历史快照。
+
 ## 4. 接收验收步骤
 
 1. 在「数据管理」打开演练产品和目标 SKU 的「数量操作」，选定本次测试值。要验证重发时，先点击「生成修改命令」，留下目标值与原修订对应的命令。再点击「在对话中修改数量」，核对输入框旁的项目、产品与 SKU。

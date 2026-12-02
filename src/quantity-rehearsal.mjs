@@ -13,7 +13,7 @@ const listingMigration = new URL('../sql/006-product-listings.sql', import.meta.
 const competitorMigration = new URL('../sql/007-competitor-analysis.sql', import.meta.url);
 const workflowMigration = new URL('../sql/008-sku-workflow-reports.sql', import.meta.url);
 const productWorkflowMigration = new URL('../sql/009-product-workflows.sql', import.meta.url);
-const tables = ['workspaces', 'products', 'skus', 'agent_facts', 'management_trash', 'assets',
+export const quantityImportTables = ['workspaces', 'products', 'skus', 'agent_facts', 'management_trash', 'assets',
   'artifacts', 'tasks', 'artifact_versions', 'archive_edit_receipts'];
 const identifier = '[a-zA-Z0-9_-]{1,80}';
 const scopePattern = new RegExp(`^${identifier} +${identifier} +${identifier}$`);
@@ -51,7 +51,7 @@ export async function initializeQuantityRehearsal(pool, sourceSchema) {
       return;
     }
     await db.query('CREATE SCHEMA amazon_quantity');
-    for (const table of tables) {
+    for (const table of quantityImportTables) {
       await db.query(`CREATE TABLE amazon_quantity.${table} (LIKE "${sourceSchema}".${table} INCLUDING ALL)`);
       await db.query(`INSERT INTO amazon_quantity.${table} SELECT * FROM "${sourceSchema}".${table}`);
     }
