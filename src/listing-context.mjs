@@ -73,7 +73,8 @@ function readArchiveFacts(archive, { sku }, target, reference) {
   const product = archive.product;
   for (const [field, label] of Object.entries({ brand: '品牌', description: '产品简介' })) {
     const confirmation = product?.field_confirmations?.[field] ?? product?.manual_fields?.[field];
-    if (confirmation?.source === 'user' && present(product[field])) {
+    if (confirmation?.source === 'user' && present(product[field]) &&
+        !(field === 'description' && records(archive.skus).some(row => row.id === sku && row.pack_contents_pending))) {
       add(`product.${field}`, label, product[field], product, confirmation);
     }
   }
@@ -89,7 +90,7 @@ function readArchiveFacts(archive, { sku }, target, reference) {
     const path = `skus[${variants.indexOf(variant)}]`;
     if (present(variant.size)) add(`${path}.size`, '尺寸', variant.size, variant, confirmation);
     if (present(variant.color)) add(`${path}.color`, '颜色', variant.color, variant, confirmation);
-    if (Array.isArray(variant.accessories) && variant.accessories.length && variant.accessories.every(present)) {
+    if (!variant.pack_contents_pending && Array.isArray(variant.accessories) && variant.accessories.length && variant.accessories.every(present)) {
       add(`${path}.accessories`, '配件', variant.accessories, variant, confirmation);
     }
   }
@@ -97,6 +98,7 @@ function readArchiveFacts(archive, { sku }, target, reference) {
     for (const [index, row] of archive.common_facts.entries()) {
       const applies = sku === null ? Array.isArray(row?.sku_codes) && row.sku_codes.length === 0 :
         row && inScope(row, target.sku_code);
+      if (variant?.pack_contents_pending && /包装|配件|装箱|套装|liefermeng|lieferumfang|verpackung|pack|accessor/i.test(row?.field ?? '')) continue;
       if (row?.status === 'confirmed' && applies && present(row.field) && present(row.value)) {
         add(`common_facts[${index}]`, row.field, row.value, row, row.manual_edit);
       }
@@ -131,6 +133,9 @@ async function readContext(db, scope, includeAllKeywords) {
   const pending = records(archive.issues)
     .filter(row => inScope(row, target.sku_code) && present(row.text))
     .map(({ kind, text }) => ({ kind, text }));
+  if (records(archive.skus).some(row => row.id === sku && row.pack_contents_pending)) {
+    pending.push({ kind: 'packaging-review', text: '包装数量已更新。请复核配件数量、原始规格与历史文案，然后再上架。' });
+  }
   if (!facts.some(fact => fact.id === 'product.brand')) pending.push({ kind: 'brand', text: '确认品牌名称或是否允许无品牌写作。' });
   if (!facts.length) pending.push({ kind: 'missing', text: '补充此 SKU 的已确认商品事实。' });
   if (!keywords.length) pending.push({ kind: 'missing', text: '补充该站点可供文案使用的关键词。' });

@@ -17,6 +17,13 @@ window.__ModuleLoader__.load({
     }
     const catalogPath = '/api/commerce/migrated-products';
     const archivePath = '/api/commerce/migrated-product-archive';
+    function productFromQuery(query) {
+      const params = new URLSearchParams(query);
+      const workspace_id = params.get('amazonWorkspace');
+      const id = params.get('amazonProduct');
+      if (workspace_id && id && workspace_id.length <= 200 && id.length <= 200) return { workspace_id, id };
+      return null;
+    }
     const actionCss = `
       .amazon-action {
         display: inline-flex; align-items: center; justify-content: center; gap: 7px;
@@ -54,21 +61,39 @@ window.__ModuleLoader__.load({
       workspace: product.workspace_id, product: product.id, country, ...(sku && { sku: sku.id }),
     });
     const cellStyle = { padding: '10px 12px', borderBottom: '1px solid #e6e9e6', textAlign: 'left', overflowWrap: 'anywhere' };
-    function QuantityScope({ sessionId }) {
+    function QuantityScope({ sessionId, onOpenProduct }) {
       const [scope, setScope] = React.useState(null);
       React.useEffect(() => {
         if (!sessionId) return;
         const controller = new AbortController();
         const query = new URLSearchParams({ session: sessionId });
-        fetch('/api/commerce/quantity-scope?' + query, { signal: controller.signal })
-          .then(response => response.ok ? response.json() : null)
-          .then(value => {
-            if (!controller.signal.aborted) setScope(value && { sessionId, ...value });
-          })
-          .catch(() => { if (!controller.signal.aborted) setScope(null); });
-        return () => controller.abort();
+        let retry;
+        async function refresh() {
+          try {
+            const response = await fetch('/api/commerce/quantity-scope?' + query, { signal: controller.signal });
+            if (controller.signal.aborted) return;
+            if (response.ok) {
+              const value = await response.json();
+              if (!controller.signal.aborted) setScope({ sessionId, ...value });
+            } else if (response.status === 404) {
+              retry = setTimeout(refresh, 2000);
+            }
+          } catch {
+            if (!controller.signal.aborted) setScope(null);
+          }
+        }
+        refresh();
+        return () => { controller.abort(); clearTimeout(retry); };
       }, [sessionId]);
       if (!scope || scope.sessionId !== sessionId) return null;
+      if (scope.productUrl?.startsWith('/?amazonWorkspace=')) {
+        return h('p', { 'aria-label': '当前对话商品', style: { margin: '0 0 8px', padding: '6px 10px', fontSize: 12 } },
+          scope.productName, ' · ', h('a', { href: scope.productUrl, onClick: event => {
+            event.preventDefault();
+            onOpenProduct(scope.productUrl);
+          },
+            style: { color: '#255b49', textDecoration: 'underline' } }, '打开产品库商品'));
+      }
       return h('p', {
         role: 'status', 'aria-label': '当前对话 SKU',
         style: { margin: '0 0 8px', padding: '6px 10px', fontSize: 12, color: '#326957', overflowWrap: 'anywhere' },
@@ -780,8 +805,8 @@ window.__ModuleLoader__.load({
         h(Editor, { key: country + (sku ? ':' + sku.id : ''), product, sku, skus, country, workflow }));
     }
 
-    function MigratedCatalog({ listing, offset, setOffset, onChat }) {
-      const [selected, setSelected] = React.useState(null);
+    function MigratedCatalog({ listing, offset, setOffset, onChat, initialProduct }) {
+      const [selected, setSelected] = React.useState(initialProduct ?? null);
       const [detail, setDetail] = React.useState(null);
       const [failure, setFailure] = React.useState('');
       const [editingSku, setEditingSku] = React.useState(null);
@@ -829,7 +854,7 @@ window.__ModuleLoader__.load({
             setWorkflow(null);
             setChatError('');
           } }, '返回产品列表'),
-          h('h1', null, selected.name),
+          h('h1', null, detail?.product.name ?? selected.name ?? '商品详情'),
           failure ? h('p', { role: 'alert' }, failure) : detail ? h(React.Fragment, null,
             h('p', null, [detail.product.workspace_name, detail.product.brand, detail.product.market].filter(Boolean).join(' · ')),
             h('button', { type: 'button', className: 'amazon-action', 'aria-expanded': archiveOpen,
@@ -877,7 +902,7 @@ window.__ModuleLoader__.load({
       }
       return h('div', { style: { padding: '12px 24px 28px', overflow: 'auto', minHeight: 0 } }, content);
     }
-    function DataPanel({ onBack, onChat }) {
+    function DataPanel({ onBack, onChat, initialProduct }) {
       const [offset, setOffset] = React.useState(0);
       const [catalog, setCatalog] = React.useState(null);
       const [showDemo, setShowDemo] = React.useState(false);
@@ -906,13 +931,20 @@ window.__ModuleLoader__.load({
             showDemo ? '查看迁移产品' : '查看示例文案'),
           h('button', { type: 'button', onClick: onBack, className: 'amazon-action' }, '返回对话')),
         demo ? h('iframe', { title: '电商数据管理', src: '/commerce/data', sandbox: 'allow-scripts allow-forms allow-downloads', style: { border: 0, width: '100%', flex: '1 1 0', minHeight: 0 } })
-          : catalog?.enabled ? h(MigratedCatalog, { listing: catalog.listing, offset, setOffset, onChat })
+          : catalog?.enabled ? h(MigratedCatalog, { listing: catalog.listing, offset, setOffset, onChat, initialProduct })
             : h('p', { role: catalog?.error ? 'alert' : 'status', style: { padding: '16px 24px' } },
               catalog?.error ?? '正在检查数据连接…'));
     }
     return {
       inject: ['slots', 'layout', 'sessions', 'workspaces', 'uiWorkspace', 'remote.commands'],
       apply(ctx) {
+        let requestedProduct = null;
+        function openProduct(href) {
+          const product = productFromQuery(href.slice(2));
+          if (!product) return;
+          requestedProduct = product;
+          ctx.layout.selectPanel(panelId);
+        }
         async function openQuantityChat(product, sku) {
           const signal = ctx.layout.beginNavigation();
           const workspace = await ctx.get('workspaces').initializeDefault(signal);
@@ -975,10 +1007,13 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, Mark));
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'amazon-quantity-scope', order: -10,
-          inject: sessionId => ({ sessionId }),
+          inject: sessionId => ({ sessionId, onOpenProduct: openProduct }),
         }, QuantityScope));
         ctx.slots.inject('main', () => ctx.slots.register({
-          name: 'main', key: panelId, inject: () => ({ onBack: () => ctx.layout.selectPanel(null), onChat: openQuantityChat }),
+          name: 'main', key: panelId, inject: () => ({
+            onBack: () => { requestedProduct = null; ctx.layout.selectPanel(null); },
+            onChat: openQuantityChat, initialProduct: requestedProduct,
+          }),
         }, DataPanel));
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist', id: panelId, label: '数据管理', order: -100,

@@ -11,7 +11,8 @@ import { archiveHandler, createMigratedCatalog } from '../src/migrated-catalog.m
 import { openPostgres } from '../src/postgres-products.mjs';
 import { createQuantityService, initializeQuantityRehearsal, parseQuantityCommand, quantitySchema,
   registerQuantityCommand } from '../src/quantity-rehearsal.mjs';
-import { quantityChatTools, quantityScopeResponse, registerQuantityChat, requestedQuantity } from '../src/quantity-chat.mjs';
+import { quantityChatTools, quantityScopeResponse, registerQuantityChat, requestedPackGroup, requestedQuantity } from '../src/quantity-chat.mjs';
+import { createPackGroupService, findPackProduct, readPackGroups } from '../src/product-quantity.mjs';
 import { initialQuantityArchiveId } from '../src/quantity-archive.mjs';
 import { attachmentHandler, openMigratedAttachments } from '../src/migrated-attachments.mjs';
 import { createKeywordLibrary } from '../src/keyword-library.mjs';
@@ -51,6 +52,16 @@ test('quantity command accepts only a scoped target, revision and integer quanti
   });
   for (const input of ['w p s 0 0', 'w p s 0 1001', 'w p s 0 1.5', 'w p s -1 3', 'w p s 9223372036854775807 3',
     'w p s 0 3 extra', 'w p s 0\n3']) assert.throws(() => parseQuantityCommand(input));
+});
+
+test('group edits require an explicit current group and destination in the human message', () => {
+  assert.deepEqual(requestedPackGroup(message('将两个装的套装的数量改为从两个改为三个。')), { product: undefined, from: 2, to: 3 });
+  assert.deepEqual(requestedPackGroup(message('把铝合金门锁的2对装从2对改为3对。')), { product: '铝合金门锁', from: 2, to: 3 });
+  for (const text of ['铝合金这个产品要从2改到3', '能把2件装改为3件装吗？', '把2件装从4件改为3件',
+    '把2个装改为3个装，再改4个装', '不要把2件装改为3件']) {
+    assert.equal(requestedPackGroup(message(text)), undefined, text);
+  }
+  assert.equal(requestedPackGroup(message('把2对装改成3对装', 'runtime-context')), undefined);
 });
 
 test('migrated quantity, archive and catalog remain consistent through conflict, rollback and replay',
@@ -120,6 +131,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await checkPinnedKeywordClassification(pool);
       await checkSharedOperations(pool);
       await checkLocalCatalogAppend(pool, root, bundle, stagingSchema);
+      await checkPackGroup(pool);
     } finally {
       if (pool) await pool.end();
       try {
@@ -490,6 +502,38 @@ async function checkLocalCatalogAppend(pool, root, seedBundle, stagingSchema) {
   const download = await openMigratedAttachments(join(into, 'bundle'), manifest.sqlite.sha256);
   const asset = await catalog.attachment('append-w', 'append-p', 'append-a');
   assert.equal(await (await download(asset)).text(), 'New catalog source');
+}
+
+async function checkPackGroup(pool) {
+  await pool.query(`INSERT INTO amazon_quantity.skus (legacy_row_order,id,product_id,code,name,attributes)
+    SELECT max(legacy_row_order)+n, 'append-s'||n, 'append-p', 'EXTRA-'||n, 'Group SKU', '{}'
+    FROM amazon_quantity.skus CROSS JOIN generate_series(2,3) n GROUP BY n`);
+  await pool.query(`INSERT INTO amazon_quantity.agent_facts (sku_id,pack_quantity,revision,source)
+    VALUES ('append-s',2,1,'seed'),('append-s2',2,1,'seed'),('append-s3',4,1,'seed')`);
+  const product = await findPackProduct(pool, 'Additional product');
+  const groups = (await readPackGroups(pool, product)).groups;
+  assert.deepEqual(groups.map(g => [g.quantity,g.skus.length]), [[2,2],[4,1]]);
+  const service = createPackGroupService(pool);
+  const request = { from: 2, to: 3, snapshot: groups[0].snapshot };
+  await assert.rejects(service('group', product, { ...request, snapshot: '0'.repeat(64) }), /已变化/);
+  let calls = 0;
+  await assert.rejects(service('group', product, request, {
+    throwIfAborted() { if (++calls === 2) throw Error('cancel group save'); },
+  }), /cancel group save/);
+  assert.deepEqual((await readPackGroups(pool, product)).groups, groups);
+  const results = await Promise.all([service('group', product, request), service('group', product, request)]);
+  assert.equal(results.filter(v => v.replay).length, 1);
+  assert.equal(results[0].operationId, results[1].operationId);
+  assert.deepEqual(results[0].skus, ['EXTRA','EXTRA-2']);
+  assert.match(results[0].productUrl, /amazonProduct=append-p/);
+  assert.deepEqual((await readPackGroups(pool, product)).groups.map(g => [g.quantity,g.skus.length]), [[3,2],[4,1]]);
+  const { versions } = await createMigratedCatalog(pool, quantitySchema).archive('append-w', 'append-p');
+  const archive = JSON.parse(versions[0].content);
+  assert.equal(archive.skus.filter(sku => sku.pack_contents_pending).length, 2);
+  assert.equal(archive.skus.find(sku => sku.code === 'EXTRA-3').pack_quantity, 4);
+  const route = listingContextHandler(pool);
+  const response = await route(new Request('http://localhost/api/commerce/listing-context?workspace=append-w&product=append-p&sku=append-s&country=DE'));
+  assert.ok((await response.json()).pending.some(issue => issue.kind === 'packaging-review'));
 }
 
 async function checkCompetitorAnalysis(pool) {

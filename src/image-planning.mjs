@@ -149,7 +149,8 @@ export function createImagePlanning(pool, complete, { readCompetitors, readListi
           readListingContext(pool, scope), readCompetitors(scope), readListing(scope),
           rules ? reports.read(scope) : null,
         ]);
-        const current = listing.current;
+        const packagingChanged = context.pending.some(issue => issue.kind === 'packaging-review');
+        const current = packagingChanged && listing.current?.evidence.archive?.version !== context.archive?.version ? null : listing.current;
         const variant = current?.document.variants.find(item => item.sku === context.skuCode);
         const competitorRefs = competitorFindingReferences(competitor);
         const excludedClaims = scopedSkillSupplement(writingSkill, scope)?.unverifiedClaims;
@@ -160,6 +161,7 @@ export function createImagePlanning(pool, complete, { readCompetitors, readListi
         });
         const sourceById = new Map(context.facts.map(fact => [fact.id, fact.source]));
         const previousPlan = previous?.ruleHashes && previous.listingVersion === current?.version &&
+          (!packagingChanged || previous.archive?.version === context.archive?.version) &&
           previous.gallery.length === galleryCount && previous.aplus.length === aplusCount
           ? { summary: previous.summary, visualDirection: previous.visualDirection, gallery: previous.gallery, aplus: previous.aplus }
           : null;

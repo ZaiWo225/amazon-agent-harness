@@ -10,6 +10,7 @@ test('native panel pairs navigation and opens a workspace chat only after the ta
   const React = { createElement: (type, props, ...children) => ({ type, props, children }),
     useState: () => [states.shift(), () => {}], useEffect: () => {} };
   vm.runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {
+    URLSearchParams,
     window: { __ModuleLoader__: { load: ({ factory }) => { plugin = factory(name => {
       assert.equal(name, 'react'); return React;
     }); } } },
@@ -78,6 +79,9 @@ test('native panel pairs navigation and opens a workspace chat only after the ta
   states.push(targetScope, targetScope);
   assert.equal(dock.component(dock.entry.inject('sku-chat')).children[0], 'Project / Product / SKU TARGET');
   assert.equal(dock.component(dock.entry.inject('another-chat')), null);
+  dock.entry.inject('sku-chat').onOpenProduct('/?amazonWorkspace=project&amazonProduct=product');
+  assert.equal(selected, 'amazon-data');
+  assert.deepEqual(JSON.parse(JSON.stringify(panel.entry.inject().initialProduct)), { workspace_id: 'project', id: 'product' });
 });
 
 test('demo asset has a static restricted route, explicit sample notice and valid script; disposal unregisters it', async () => {

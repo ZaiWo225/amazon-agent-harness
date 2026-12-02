@@ -1,8 +1,38 @@
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { createQuantityService, formatQuantityReceipt, QuantityError, readChatQuantity } from './quantity-rehearsal.mjs';
+import { bindSession, createQuantityService, formatQuantityReceipt, QuantityError, readChatQuantity } from './quantity-rehearsal.mjs';
+import { transaction } from './postgres-products.mjs';
+import { boundPackProduct, createPackGroupService, findPackProduct, packProductLink, readPackGroups } from './product-quantity.mjs';
 
-export const quantityChatTools = ['amazon_read_pack_quantity', 'amazon_save_pack_quantity'];
+export const quantityChatTools = ['amazon_read_pack_quantity', 'amazon_save_pack_quantity',
+  'amazon_find_product_pack_groups', 'amazon_save_product_pack_group'];
 const explicitEdit = /^(?:请(?:帮我)?\s*)?(?:把|将)\s*(?:这个|当前)\s*SKU\s*的\s*每包(?:装)?数量\s*(?:改成|改为|设为|设置为)\s*([1-9][0-9]{0,3})\s*(?:个|件)?\s*[。！!]?$/iu;
+const numeral = '(?:[1-9][0-9]{0,3}|[一二两三四五六七八九十])';
+const prefix = '(?:请(?:帮我)?\\s*)?(?:把|将)\\s*(?:(?<product>[^\\r\\n，,。!！?？]{2,120}?)\\s*的\\s*)?';
+const groupEdit = new RegExp('^' + prefix + '(?<from>' + numeral +
+  ')\\s*(?:个|件|对)?\\s*装(?:的套装)?(?:的数量)?\\s*(?:由|从)?\\s*(?<repeated>' + numeral +
+  ')?\\s*(?:个|件|对)?\\s*(?:改成|改为|调整为|设为)\\s*(?:从(?<repeatedAfter>' + numeral +
+  ')\\s*(?:个|件|对)?\\s*改为\\s*)?(?<to>' + numeral + ')\\s*(?:个|件|对)?(?:装)?\\s*[。！!]?$', 'u');
+const numeric = value => /^[0-9]+$/.test(value ?? '') ? Number(value) : ({ 一: 1, 二: 2, 两: 2, 三: 3,
+  四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 })[value];
+
+function humanText(message) {
+  const [block] = message.content;
+  if (message.source.kind === 'user' && message.content.length === 1 && block?.type === 'text') {
+    return block.text.normalize('NFKC').trim();
+  }
+}
+
+export function requestedPackGroup(message) {
+  const match = groupEdit.exec(humanText(message) ?? '')?.groups;
+  if (!match) return;
+  const from = numeric(match.from);
+  const to = numeric(match.to);
+  if (from === to || from > 1000 || to > 1000 ||
+      [match.repeated, match.repeatedAfter].some(value => value !== undefined && numeric(value) !== from)) return;
+  const name = match.product?.trim();
+  const product = /^(?:这个|该|当前)(?:产品|商品)$/.test(name ?? '') ? undefined : name;
+  return { product, from, to };
+}
 
 export function requestedQuantity(message) {
   if (message.source.kind !== 'user' || message.content.length !== 1) return;
@@ -21,16 +51,23 @@ export function quantityScopeResponse(pool) {
       const { workspaceName, productName, skuCode } = await readChatQuantity(pool, sessionId);
       return Response.json({ workspaceName, productName, skuCode }, { headers });
     } catch (error) {
-      const status = error instanceof QuantityError ? 404 : 503;
-      return new Response(null, { status, headers });
+      if (!(error instanceof QuantityError)) return new Response(null, { status: 503, headers });
+      try {
+        const product = await boundPackProduct(pool, sessionId);
+        return product ? Response.json({ productName: product.name, productUrl: packProductLink(product) }, { headers }) :
+          new Response(null, { status: 404, headers });
+      } catch {
+        return new Response(null, { status: 503, headers });
+      }
     }
   };
 }
 
 export function registerQuantityChat(ctx, pool) {
-  const [readTool, saveTool] = quantityChatTools;
+  const [readTool, saveTool, findGroupTool, saveGroupTool] = quantityChatTools;
   const turns = new Map();
   const save = createQuantityService(pool);
+  const saveGroup = createPackGroupService(pool);
   const output = {
     schema: { type: 'string' },
     render: (_args, value) => [{ type: 'text', text: value }],
@@ -44,6 +81,8 @@ export function registerQuantityChat(ctx, pool) {
       if (!turn) return;
       turn.humanMessages++;
       turn.authorizedQuantity = turn.humanMessages === 1 ? requestedQuantity(event.data) : undefined;
+      turn.authorizedGroup = turn.humanMessages === 1 ? requestedPackGroup(event.data) : undefined;
+      turn.humanText = turn.humanMessages === 1 ? humanText(event.data) : undefined;
     } else if (event.type === 'turn/end') {
       turns.delete(session.id);
     }
@@ -53,7 +92,71 @@ export function registerQuantityChat(ctx, pool) {
   ctx.effect(() => ctx.systemPrompt.section({
     name: 'amazon-quantity-chat',
     order: 900,
-    text: '在 Amazon 包装数量演练对话中，用户问当前 SKU 的每包装数量时，调用 amazon_read_pack_quantity。用户明确要求把当前 SKU 的每包装数量改为指定整数时，先调用读取工具，再把读取结果中的 revision 和用户指定的 quantity 传给 amazon_save_pack_quantity。每个对话只能处理产品页已绑定的 SKU。用户要处理其他 SKU 时，请引导他在对应产品页点击「在对话中修改数量」进入新对话。只查询、讨论、询问可行性或含糊时请勿写入。写入工具返回收据后，按收据转述数量、修订和档案版本。工具报错时如实报告。',
+    text: [
+      '用户在普通对话中要求查询某商品包装分组、商品 SKU 或询问两装与四装时，调用 amazon_find_product_pack_groups。用用户原话里的商品名称或简称，沿用本对话商品时省略 product。列出相应数量和 SKU 编码，可让用户点击输入框旁的「打开产品库商品」。',
+      '用户提到具体商品但只说“从2改到3”时，先用原话中可唯一匹配的商品名称或简称查询实际包装组，再询问是否指改该组的每包装数量。只查询或讨论时不写入。',
+      '用户明确要求把原包装数量组改为新数量，例如「把铝合金门锁的2对装改成3对装」或查询后「将两个装的套装的数量改为从两个改为三个」，先在同一轮查询，再调用 amazon_save_product_pack_group，传入原话指定的 from、to 和匹配分组的 snapshot。保存后报告 SKU、档案版本，并提示核对包装配件，其他组保留原数量。',
+      '当当前对话绑定单 SKU，查询用 amazon_read_pack_quantity。明确指定单 SKU 数量时先读后保存并核对收据。批量操作需要普通商品对话。工具报错时如实报告。',
+    ].join('\n'),
+  }));
+
+  ctx.tools.register(defineTool({
+    name: findGroupTool,
+    description: '在当前工作台查找商品及其包装数量分组，返回每组 SKU 和可点击产品链接。',
+    parameters: { product: { type: 'string' } },
+    output,
+    async execute({ product }, { agent, signal }) {
+      const sessionId = agent?.session.id;
+      const turn = turns.get(sessionId);
+      if (!turn?.humanText) throw new QuantityError('请在对话中说明要查询的商品。');
+      signal.throwIfAborted();
+      const named = turn.authorizedGroup?.product ?? product;
+      const result = await transaction(pool, async db => {
+        const bound = await boundPackProduct(db, sessionId);
+        const target = named ? await findPackProduct(db, named) : bound;
+        if (!target) throw new QuantityError('请先在对话里指明商品，例如「查询铝合金门锁的包装规格」。');
+        const explicit = named && turn.humanText.toLowerCase().includes(named.normalize('NFKC').trim().toLowerCase());
+        if (explicit && (!bound || bound.productId === target.productId)) await bindSession(db, sessionId, target);
+        if (turn.authorizedGroup && !(explicit && turn.authorizedGroup.product) && bound?.productId !== target.productId) {
+          throw new QuantityError('请明确指定商品，或先查询该商品的包装分组。');
+        }
+        signal.throwIfAborted();
+        return readPackGroups(db, target);
+      });
+      turn.packGroups = result;
+      const groups = result.groups.map(({ quantity, skus, snapshot }) => ({
+        quantity, skuCodes: skus.map(sku => sku.code), snapshot,
+      }));
+      return JSON.stringify({ name: result.name, groups, productUrl: packProductLink(result) });
+    },
+  }));
+
+  ctx.tools.register(defineTool({
+    name: saveGroupTool,
+    description: '按用户本轮明确授权，将同一商品的一组原包装数量原子更新为新数量。',
+    parameters: {
+      from: { type: 'number', required: true }, to: { type: 'number', required: true },
+      snapshot: { type: 'string', required: true },
+    },
+    output,
+    presentCall: () => ({ card: 'generic', title: '保存商品包装分组', kind: 'edit' }),
+    async execute({ from, to, snapshot }, { agent, signal }) {
+      const sessionId = agent?.session.id;
+      const turn = turns.get(sessionId);
+      const auth = turn?.authorizedGroup;
+      const product = turn?.packGroups;
+      if (!auth || auth.from !== from || auth.to !== to || !product ||
+          !product.groups.some(group => group.quantity === from && group.snapshot === snapshot)) {
+        throw new QuantityError('请明确指定要改的包装组和目标数量，并先在本轮读取该组 SKU。');
+      }
+      if (auth.product) {
+        const named = await findPackProduct(pool, auth.product);
+        if (named.productId !== product.productId || named.workspaceId !== product.workspaceId) {
+          throw new QuantityError('商品与本轮指令不一致。');
+        }
+      }
+      return JSON.stringify(await saveGroup(sessionId, product, { from, to, snapshot }, signal));
+    },
   }));
 
   ctx.tools.register(defineTool({

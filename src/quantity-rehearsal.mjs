@@ -80,7 +80,7 @@ async function findTarget(db, { workspaceId, productId, skuId }) {
   return target;
 }
 
-async function selectedSku(db, sessionId) {
+export async function selectedSku(db, sessionId) {
   const { rows: [selected] } = await db.query(
     'SELECT sku_id FROM amazon_quantity.session_sku_scope WHERE session_id = $1', [sessionId]);
   return selected?.sku_id;
@@ -122,7 +122,7 @@ export async function readChatQuantity(pool, sessionId) {
   return row;
 }
 
-async function bindSession(db, sessionId, { workspaceId, productId }) {
+export async function bindSession(db, sessionId, { workspaceId, productId }) {
   await db.query(`INSERT INTO amazon_quantity.session_scope VALUES ($1, $2, $3)
     ON CONFLICT (session_id) DO NOTHING`, [sessionId, workspaceId, productId]);
   const { rows: [scope] } = await db.query(`

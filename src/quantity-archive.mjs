@@ -124,11 +124,14 @@ async function readArchiveSkus(db, productId, skuId = null) {
   return rows.map(archiveSku);
 }
 
-export async function createQuantityArchive(db, { workspaceId, productId }, operationId, taskId, timestamp) {
+export async function createQuantityArchive(db, { workspaceId, productId, reviewSkuIds = [] }, operationId, taskId, timestamp) {
   const { rows: [product] } = await db.query(`
     SELECT name, brand, market, description FROM amazon_quantity.products WHERE workspace_id = $1 AND id = $2`,
   [workspaceId, productId]);
   const skus = await readArchiveSkus(db, productId);
+  for (const sku of skus) {
+    if (reviewSkuIds.includes(sku.id)) sku.pack_contents_pending = true;
+  }
   const content = JSON.stringify({
     schema: archiveFormat, product_id: productId, product, skus,
     common_facts: [], research: [], issues: [], keyword_libraries: [],
@@ -182,11 +185,47 @@ export async function writeQuantityArchive(db, archive, { productId, skuId, quan
     RETURNING id, artifact_id, version`, [archive.id, skuId, quantity, operationId, timestamp, randomUUID(),
     archive.artifact_id, taskId, maxArchiveBytes, addedSku]);
   if (!next) throw new QuantityError('结构化档案无效或过大，数量未保存。');
+  await retainQuantityArchives(db, archive.artifact_id);
+  return next;
+}
+
+async function retainQuantityArchives(db, artifactId) {
   await db.query(`
     DELETE FROM amazon_quantity.artifact_versions WHERE id IN (
       SELECT id FROM amazon_quantity.artifact_versions
       WHERE artifact_id = $1 AND CASE WHEN content IS JSON OBJECT THEN content::jsonb->>'schema' END = $2
       ORDER BY version DESC OFFSET 2
-    )`, [archive.artifact_id, archiveFormat]);
+    )`, [artifactId, archiveFormat]);
+}
+
+export async function writeQuantityGroupArchive(db, { workspaceId, productId, skuIds, quantity }, operationId, taskId, timestamp) {
+  const archive = await readProductArchive(db, 'amazon_quantity', workspaceId, productId, { includeArtifactId: true });
+  const [head] = archive.versions;
+  if (!head) return createQuantityArchive(db, { workspaceId, productId, reviewSkuIds: skuIds }, operationId, taskId, timestamp);
+  if (head.content === null) throw new QuantityError('产品档案过大，批量修改未保存。');
+  const doc = JSON.parse(head.content);
+  const live = new Map((await readArchiveSkus(db, productId)).map(sku => [sku.id, sku]));
+  for (const id of skuIds) {
+    const current = live.get(id);
+    const matching = doc.skus.filter(sku => sku?.id === id);
+    if (!current || matching.length > 1 ||
+        doc.skus.some(sku => sku?.code === current.code && sku.id !== id) ||
+        (matching[0]?.code && matching[0].code !== current.code)) {
+      throw new QuantityError('结构化档案中的 SKU 标识有冲突，批量修改未保存。');
+    }
+    const entry = matching[0] ?? current;
+    entry.pack_quantity = quantity;
+    entry.pack_contents_pending = true;
+    if (!matching.length) doc.skus.push(entry);
+  }
+  doc.manual_history ??= [];
+  doc.manual_history.push({ operation_id: operationId, source: 'user_request', at: timestamp, modules: ['sku'], sku_ids: skuIds });
+  const content = JSON.stringify(doc);
+  if (Buffer.byteLength(content) > maxArchiveBytes) throw new QuantityError('产品档案过大，批量修改未保存。');
+  const { rows: [next] } = await db.query(`
+    INSERT INTO amazon_quantity.artifact_versions (id, artifact_id, task_id, version, content, created_at)
+    VALUES ($1,$2,$3,(SELECT MAX(version)+1 FROM amazon_quantity.artifact_versions WHERE artifact_id=$2),$4,$5)
+    RETURNING id, artifact_id, version`, [randomUUID(), archive.artifactId, taskId, content, timestamp]);
+  await retainQuantityArchives(db, archive.artifactId);
   return next;
 }
