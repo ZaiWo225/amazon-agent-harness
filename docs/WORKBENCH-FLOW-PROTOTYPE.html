@@ -7,17 +7,15 @@
   <style>
     :root {
       color-scheme: light;
-      --page: #edf0f4;
+      --page: #f7f6f2;
       --surface: #fff;
-      --ink: #172239;
-      --muted: #525f73;
-      --line: #dce2eb;
-      --navy: #15223b;
-      --navy-light: #203252;
-      --accent: #becbff;
-      --blue: #304daa;
-      --green: #19634e;
-      --amber: #8b4c16;
+      --ink: #212822;
+      --muted: #586057;
+      --line: #e1e3da;
+      --accent: #235746;
+      --accent-hover: #194537;
+      --tint: #ecf2e9;
+      --amber: #784617;
       font: 14px/1.55 "Segoe UI", "Microsoft YaHei UI", sans-serif;
     }
     *, *::before, *::after { box-sizing: border-box; }
@@ -25,8 +23,8 @@
     button, select, textarea { font: inherit; }
     button { cursor: pointer; }
     button:disabled { cursor: default; opacity: .57; }
-    button:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible {
-      outline: 2px solid #526beb; outline-offset: 4px;
+    button:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 3px;
     }
     h1, h2, h3, p { margin: 0; }
     h1, h2, h3 { line-height: 1.28; }
@@ -36,184 +34,152 @@
       padding: 13px max(24px, calc((100% - 1392px) / 2));
       background: var(--surface); border-bottom: 1px solid var(--line);
     }
-    .brand, .mark, .scope, .scope label, .module-head, .section-head, .actions {
+    .brand, .mark, .scope, .scope label, .module-head, .actions {
       display: flex; align-items: center; gap: 10px;
     }
     .brand { font-weight: 700; font-size: 15px; min-width: 0; }
     .mark {
       justify-content: center; flex: none; width: 32px; height: 32px;
-      border-radius: 9px; background: var(--navy); color: var(--accent);
+      border-radius: 8px; background: var(--accent); color: #fff;
       font: 700 17px/1 Georgia, serif;
     }
     .prototype { color: var(--muted); font-size: 12px; }
     .layout { width: min(1392px, calc(100% - 48px)); margin: 0 auto 28px; }
-    .scope { justify-content: space-between; padding: 23px 0 17px; flex-wrap: wrap; }
+    .scope { justify-content: space-between; padding: 24px 0 14px; flex-wrap: wrap; }
     .scope-name p { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
     .scope-name h1 { font-size: clamp(25px, 3vw, 36px); letter-spacing: -.035em; }
     .scope-controls { display: flex; align-items: end; gap: 9px; }
     .scope label { flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: 12px; }
     select {
       min-height: 38px; padding: 6px 28px 6px 10px; color: var(--ink);
-      background: var(--surface); border: 1px solid #cfd7e4; border-radius: 8px;
+      background: var(--surface); border: 1px solid #c7cec4; border-radius: 7px;
     }
-    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(250px, 296px); gap: 16px; align-items: stretch; }
-    .main { min-width: 0; display: grid; align-content: start; gap: 14px; }
-    .workflow {
-      position: relative; padding: 20px 22px 19px; color: #f5f7ff; overflow: hidden;
-      border-radius: 16px; background-color: var(--navy);
-      background-image: radial-gradient(ellipse at 48% 75%, #283d67 0, transparent 63%),
-        repeating-linear-gradient(90deg, #a7b9ed0c 0 1px, transparent 1px 34px),
-        repeating-linear-gradient(0deg, #a7b9ed0c 0 1px, transparent 1px 34px);
+    .site-strip {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+      padding: 0 0 13px; margin-bottom: 16px; border-bottom: 1px solid var(--line);
     }
-    .section-head, .module-head { justify-content: space-between; }
-    .section-head { gap: 16px; margin-bottom: 15px; }
-    .section-head h2 { font-size: 18px; }
-    .progress { display: flex; align-items: center; gap: 8px; color: #d5dff9; font-size: 12px; }
+    .site-label { margin-right: 5px; color: var(--muted); font-size: 12px; }
+    .history-jump { display: none; color: var(--accent); font-size: 12px; text-underline-offset: 3px; }
+    .site {
+      min-height: 36px; padding: 5px 11px; border: 1px solid #d9ded4;
+      background: var(--surface); border-radius: 6px; color: var(--ink); white-space: nowrap;
+    }
+    .site small { margin-right: 5px; color: var(--muted); font-size: 11px; }
+    .site:hover { border-color: var(--accent); }
+    .site[aria-pressed="true"] { color: var(--accent); border-color: #9db4a3; background: var(--tint); font-weight: 700; }
+    .site[aria-pressed="true"] small { color: inherit; }
+    .workspace { display: grid; grid-template-columns: 221px minmax(0, 1fr) minmax(230px, 278px); gap: 16px; align-items: start; }
+    .main, .side { display: grid; align-content: start; gap: 13px; min-width: 0; }
+    .workflow { padding: 16px 13px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+    .workflow-head { padding-inline: 6px; }
+    .workflow h2 { font-size: 17px; }
+    .progress { display: flex; align-items: center; gap: 8px; margin: 8px 0 10px; color: var(--muted); font-size: 12px; }
     .progress progress {
       width: 58px; height: 5px; appearance: none; border: 0; border-radius: 6px;
-      background: #485981; overflow: hidden;
+      background: #dee6dd; overflow: hidden;
     }
-    progress::-webkit-progress-bar { background: #485981; }
-    progress::-webkit-progress-value { background: #b6c7ff; transition: width 220ms ease; }
-    .graph { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .92fr) minmax(0, 1fr); gap: clamp(18px, 4vw, 58px); }
-    .lane { position: relative; display: grid; grid-template-rows: auto 60px 60px; gap: 8px; min-width: 0; }
-    .lane h3 { font-size: 11px; color: #c1cee9; font-weight: 600; letter-spacing: .09em; }
+    progress::-webkit-progress-bar { background: #dee6dd; }
+    progress::-webkit-progress-value { background: var(--accent); transition: width 240ms ease; }
+    .task-group { padding-top: 11px; margin-top: 9px; border-top: 1px solid var(--line); }
+    .task-group h3 { margin: 0 0 3px 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
     .node {
-      display: grid; grid-template-columns: 28px minmax(0, 1fr) auto;
-      align-items: center; gap: 8px; min-width: 0; position: relative; z-index: 1; text-align: left;
-      padding: 8px 10px; color: #f0f3fb; background: #233555; border: 1px solid #50638d; border-radius: 9px;
-      transition: background 160ms ease, border-color 160ms ease, transform 150ms ease;
+      display: flex; justify-content: space-between; align-items: center; gap: 5px;
+      width: 100%; min-height: 40px; padding: 6px 7px; text-align: left; color: var(--ink);
+      background: transparent; border: 1px solid transparent; border-radius: 6px;
+      transition: background 150ms ease, border-color 150ms ease;
     }
-    .node:hover { border-color: var(--accent); transform: translateY(-1px); }
-    .node[aria-pressed="true"] { background: #dce4ff; color: #16254b; border-color: #e7edff; box-shadow: 0 5px 20px #0b152947; }
-    .node[data-state="locked"]:not([aria-pressed="true"]) { color: #d5def3; background: #1b2a46; border-style: dashed; border-color: #617294; }
-    .node small { display: block; color: #bfcee9; font-size: 11px; }
-    .node[aria-pressed="true"] small { color: #475679; }
-    .node strong { display: block; line-height: 1.3; }
-    .node-icon {
-      display: grid; place-items: center; width: 27px; height: 27px;
-      border: 1px solid #60759c; border-radius: 6px; color: #d8e2fd; font-size: 15px;
-    }
-    .node[aria-pressed="true"] .node-icon { border-color: #a0afe1; color: #304c9f; }
-    .node .state { color: #d7def2; font-size: 11px; white-space: nowrap; }
-    .node[data-state="approved"] .state { color: #b2f0d6; }
-    .node[data-state="review"] .state, .node[data-state="returned"] .state, .node[data-state="stale"] .state { color: #ffd9a5; }
-    .node[aria-pressed="true"] .state { color: #384b77; }
-    .node[aria-pressed="true"][data-state="approved"] .state { color: #19634e; }
-    .node[aria-pressed="true"][data-state="review"] .state, .node[aria-pressed="true"][data-state="returned"] .state,
-    .node[aria-pressed="true"][data-state="stale"] .state { color: #82420c; }
-    .lane-middle .node { grid-row: 2 / 4; align-self: center; min-height: 77px; }
-    .wires {
-      position: absolute; inset: 55px 0 auto 100%; width: clamp(18px, 4vw, 58px); height: 68px;
-      color: #7588b5; pointer-events: none;
-    }
-    .wires::before, .wires::after, .wires i { position: absolute; display: block; content: ""; }
-    .wires::before {
-      inset: 0 50% 0 0; border: 1px solid currentColor; border-left: 0; border-radius: 0 7px 7px 0;
-    }
-    .wires::after { inset: 50% 0 auto 50%; border-top: 1px solid currentColor; }
-    .wires i { top: calc(50% - 3px); right: 1px; width: 6px; height: 6px; border: solid currentColor; border-width: 1px 1px 0 0; transform: rotate(45deg); }
-    .lane-middle .wires::before { inset: 0 0 0 50%; border: 1px solid currentColor; border-right: 0; border-radius: 7px 0 0 7px; }
-    .lane-middle .wires::after { inset: 50% 50% auto 0; }
-    .lane-middle .wires i { top: -2px; }
-    .lane-middle .wires i + i { top: auto; bottom: -3px; }
-    .wires[data-open="true"] { color: #bdccff; }
-    .wires.is-opening { animation: route-in 670ms ease both; }
-    @keyframes route-in {
-      0% { clip-path: inset(0 100% 0 0); }
-      58% { color: #f5f7ff; filter: drop-shadow(0 0 5px #bdccff); }
-      100% { clip-path: inset(0); }
-    }
-    .next {
-      display: flex; align-items: baseline; gap: 8px; margin-top: 13px;
-      padding-top: 11px; border-top: 1px solid #b1c4ff2e; color: #d4def5; font-size: 12px;
-    }
-    .next span { flex: none; color: #fff; font-weight: 700; }
-    .module, .chat {
-      min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
-    }
-    .module { padding: 18px 20px; }
+    .node:hover { background: #f4f6f1; }
+    .node[aria-pressed="true"] { background: var(--tint); color: var(--accent); border-color: #ccd9cc; }
+    .node strong { line-height: 1.3; font-size: 13px; }
+    .node .state { color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .node[data-state="approved"] .state { color: var(--accent); }
+    .node[data-state="review"] .state, .node[data-state="returned"] .state, .node[data-state="stale"] .state { color: var(--amber); }
+    .node.is-opening { animation: unlocked 520ms ease both; }
+    @keyframes unlocked { from { box-shadow: inset 3px 0 #54826c; background: #d9e9da; } }
+    .next { padding: 12px 15px; border: 1px solid #cedbcd; border-radius: 8px; background: var(--tint); }
+    .next span { display: block; color: var(--accent); font-size: 11px; font-weight: 700; margin-bottom: 2px; }
+    .next p { font-weight: 650; }
+    .module, .chat, .versions { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+    .module { padding: 18px 20px 13px; }
     .module.is-changing { animation: reveal 210ms ease both; }
     @keyframes reveal { from { opacity: .7; transform: translateY(4px); } }
     .module-head { align-items: flex-start; gap: 8px; flex-wrap: wrap; }
     .module-head h2 { font-size: 22px; letter-spacing: -.02em; }
     .module-head p { margin-top: 3px; font-size: 12px; color: var(--muted); }
     .badge {
-      display: inline-block; padding: 3px 9px; color: #3d4a63;
-      background: #edf1f7; border-radius: 5px; white-space: nowrap; font-size: 12px;
+      display: inline-block; padding: 3px 9px; color: var(--muted);
+      background: #f0f1ec; border-radius: 5px; white-space: nowrap; font-size: 12px;
     }
-    .badge[data-state="approved"] { color: var(--green); background: #e2f3eb; }
+    .badge[data-state="approved"] { color: var(--accent); background: var(--tint); }
     .badge[data-state="review"], .badge[data-state="returned"], .badge[data-state="stale"] { color: var(--amber); background: #fff0dd; }
     .artifact { margin-top: 13px; }
     .file {
       display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 11px;
-      background: #f3f5fa; border: 1px solid #e2e8f3; border-radius: 8px; font-size: 12px;
+      background: #f6f7f3; border: 1px solid #e3e7de; border-radius: 7px; font-size: 12px;
     }
     .file strong { display: block; overflow-wrap: anywhere; }
     .file small { color: var(--muted); font-size: 11px; }
     .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; margin-top: 6px; text-align: left; font-size: 12px; }
-    th, td { padding: 7px 8px; border-bottom: 1px solid #e8ecf3; vertical-align: top; }
+    th, td { padding: 9px 8px; border-bottom: 1px solid #e8eae3; vertical-align: top; }
     th { color: var(--muted); font-weight: 600; }
     .empty { color: var(--muted); border-block: 1px solid var(--line); padding: 14px 0; }
     .review-copy { margin: 12px 0 8px; color: var(--muted); font-size: 12px; }
     .actions { flex-wrap: wrap; }
     .button {
-      padding: 7px 12px; border: 1px solid #d2daea; background: #fff;
-      color: var(--ink); border-radius: 8px; font-weight: 600; font-size: 12px; min-height: 36px;
+      padding: 7px 12px; border: 1px solid #d4dacf; background: #fff;
+      color: var(--ink); border-radius: 7px; font-weight: 600; font-size: 12px; min-height: 36px;
       transition: background 140ms ease;
     }
-    .button:hover:not(:disabled) { background: #e9eefb; }
-    .primary { background: var(--blue); color: #fff; border-color: var(--blue); }
-    .primary:hover:not(:disabled) { background: #253f93; }
+    .button:hover:not(:disabled) { background: var(--tint); }
+    .primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .primary:hover:not(:disabled) { background: var(--accent-hover); }
     .quiet { margin-left: auto; }
-    textarea { resize: vertical; padding: 8px; border: 1px solid #cbd5e7; border-radius: 7px; width: 100%; }
+    textarea { resize: vertical; padding: 8px; border: 1px solid #c7cec4; border-radius: 7px; width: 100%; }
     .reason { display: grid; gap: 5px; margin-bottom: 8px; font-size: 12px; }
-    .chat { display: flex; flex-direction: column; padding: 16px; }
-    .chat h2 { font-size: 16px; }
-    .chat .section-head { margin: 2px 0 12px; }
-    .chat .badge { color: #40558f; background: #eaf0ff; }
-    .chat-body { display: grid; align-content: start; gap: 10px; flex: 1; border-top: 1px solid var(--line); padding-top: 13px; }
+    .chat, .versions { padding: 14px; }
+    .chat h2, .versions h2 { font-size: 16px; margin-bottom: 4px; }
+    .versions p, .chat-context { color: var(--muted); font-size: 12px; }
+    .version-list { display: grid; gap: 5px; margin-top: 9px; }
+    .version-list .button { display: flex; width: 100%; justify-content: space-between; text-align: left; }
+    .version-list .button[aria-pressed="true"] { color: var(--accent); background: var(--tint); border-color: #9db4a3; }
+    .listing-title { display: grid; gap: 5px; font-size: 12px; margin-top: 11px; }
+    .listing-title p { padding: 7px 0; font-size: 15px; }
+    .chat-body { display: grid; align-content: start; gap: 8px; margin-top: 8px; }
     .chat-context { font-size: 12px; color: var(--muted); }
-    .bubble { border-radius: 3px 10px 10px; background: #eef2fc; padding: 10px 11px; font-size: 13px; }
-    .bubble[data-speaker="user"] { background: #f1f3f6; border-radius: 10px 3px 10px 10px; margin-left: 18px; }
-    .chat-prompts { align-self: start; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+    .bubble { border-radius: 3px 8px 8px; background: #f0f3ed; padding: 9px 10px; font-size: 13px; }
+    .bubble[data-speaker="user"] { background: #f4f3ee; border-radius: 8px 3px 8px 8px; margin-left: 16px; }
+    .chat-prompts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 11px; }
     .chat-prompts .button { min-height: 31px; padding: 4px 8px; }
     .compose { margin-top: 12px; }
     .compose label { display: block; color: var(--muted); font-size: 11px; margin-bottom: 4px; }
     .compose .actions { justify-content: flex-end; margin-top: 5px; }
-    .notice { min-height: 18px; margin-top: 8px; color: var(--green); font-size: 12px; }
+    .notice { margin-top: 8px; color: var(--accent); font-size: 12px; }
+    .notice:empty { display: none; }
     dialog { width: min(520px, calc(100% - 32px)); padding: 22px; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); }
-    dialog::backdrop { background: #17223988; }
+    dialog::backdrop { background: #21282280; }
     dialog h2 { margin-bottom: 9px; font-size: 20px; }
     dialog p { margin-bottom: 13px; }
-    @media (max-width: 1080px) {
-      .node { grid-template-columns: 25px minmax(0, 1fr); gap: 1px 7px; }
-      .node-icon { grid-row: span 2; width: 24px; height: 24px; }
-      .node strong { font-size: 13px; }
-      .node .state { grid-column: 2; }
-      .node small { display: none; }
+    @media (max-width: 1000px) {
+      .workspace { grid-template-columns: 193px minmax(0, 1fr); }
+      .side { grid-column: 2; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
     }
-    @media (max-width: 830px) {
+    @media (max-width: 660px) {
       .workspace { grid-template-columns: 1fr; }
       .layout { width: calc(100% - 32px); }
       .topbar { padding-inline: 16px; }
-      .chat { min-height: 270px; }
+      .side { grid-column: auto; grid-template-columns: 1fr; }
+      .task-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+      .task-group h3 { flex-basis: 100%; }
+      .node { width: auto; flex: 1; }
     }
     @media (max-width: 530px) {
       .layout { width: calc(100% - 24px); }
       .topbar { padding-inline: 12px; }
-      .workflow, .module, .chat { padding: 13px; }
-      .section-head { margin-bottom: 11px; }
-      .graph { gap: 13px; grid-template-columns: 1fr; }
-      .lane { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto auto; gap: 6px; }
-      .lane h3 { grid-column: 1 / -1; }
-      .lane-middle .node { grid-row: auto; grid-column: 1 / -1; min-height: 55px; }
-      .lane:not(:last-child)::after { content: "↓"; position: absolute; left: calc(50% - 5px); bottom: -15px; color: #bdccff; line-height: 15px; }
-      .wires { display: none; }
-      .scope-controls { width: 100%; }
-      .scope label { align-items: start; display: grid; flex: 1; min-width: 0; }
-      .scope select { width: 100%; }
+      .workflow, .module, .chat, .versions { padding: 12px; }
+      .site-label { flex: 1 0 calc(100% - 96px); }
+      .history-jump { display: block; }
+      .site { padding-inline: 7px; }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
@@ -230,36 +196,40 @@
       <div class="scope-name"><p>当前商品</p><h1 id="product-title">硅胶烘焙垫</h1></div>
       <div class="scope-controls">
         <label>商品 <select id="product"><option value="mat">硅胶烘焙垫</option><option value="tray">金属收纳托盘</option></select></label>
-        <label>站点 <select id="market"><option value="UK">英国 UK</option><option value="DE">德国 DE</option></select></label>
       </div>
     </section>
+    <div class="site-strip" role="group" aria-label="选择 Amazon 站点">
+      <span class="site-label" aria-hidden="true">站点</span>
+      <a class="history-jump" href="#version-title">Listing 版本</a>
+      <button class="site" type="button" data-market="UK"><small>UK</small>英国</button>
+      <button class="site" type="button" data-market="DE"><small>DE</small>德国</button>
+      <button class="site" type="button" data-market="FR"><small>FR</small>法国</button>
+      <button class="site" type="button" data-market="IT"><small>IT</small>意大利</button>
+      <button class="site" type="button" data-market="ES"><small>ES</small>西班牙</button>
+    </div>
     <div class="workspace">
+      <nav class="workflow" aria-labelledby="workflow-title">
+        <div class="workflow-head">
+          <h2 id="workflow-title">站点任务</h2>
+          <div class="progress"><progress id="progress" max="5" value="1" aria-label="已检验通过的任务"></progress><span id="progress-text"></span></div>
+        </div>
+        <div class="task-group">
+          <h3>资料准备 · 可并行</h3>
+          <button class="node" type="button" data-stage="keywords" aria-controls="inspector"><strong>关键词库</strong><span class="state"></span></button>
+          <button class="node" type="button" data-stage="competitors" aria-controls="inspector"><strong>竞品分析</strong><span class="state"></span></button>
+        </div>
+        <div class="task-group">
+          <h3>商品文案</h3>
+          <button class="node" type="button" data-stage="listing" aria-controls="inspector"><strong>整款 Listing</strong><span class="state"></span></button>
+        </div>
+        <div class="task-group">
+          <h3>推广素材 · 可并行</h3>
+          <button class="node" type="button" data-stage="advertising" aria-controls="inspector"><strong>广告架构</strong><span class="state"></span></button>
+          <button class="node" type="button" data-stage="images" aria-controls="inspector"><strong>图片规划</strong><span class="state"></span></button>
+        </div>
+      </nav>
       <div class="main">
-        <section class="workflow" aria-labelledby="workflow-title">
-          <div class="section-head">
-            <h2 id="workflow-title">上架工作流</h2>
-            <div class="progress"><progress id="progress" max="5" value="1" aria-label="已检验通过的节点"></progress><span id="progress-text"></span></div>
-          </div>
-          <div class="graph">
-            <div class="lane">
-              <h3>资料准备</h3>
-              <button class="node" type="button" data-stage="keywords" aria-controls="inspector"><span class="node-icon" aria-hidden="true">≡</span><span><strong>关键词库</strong><small>Markdown 词表</small></span><span class="state"></span></button>
-              <button class="node" type="button" data-stage="competitors" aria-controls="inspector"><span class="node-icon" aria-hidden="true">▦</span><span><strong>竞品分析</strong><small>Excel 分析表</small></span><span class="state"></span></button>
-              <span class="wires" id="inputs-route" aria-hidden="true"><i></i></span>
-            </div>
-            <div class="lane lane-middle">
-              <h3>商品文案</h3>
-              <button class="node" type="button" data-stage="listing" aria-controls="inspector"><span class="node-icon" aria-hidden="true">▤</span><span><strong>整款 Listing</strong><small>父体与全部子体</small></span><span class="state"></span></button>
-              <span class="wires" id="outputs-route" aria-hidden="true"><i></i><i></i></span>
-            </div>
-            <div class="lane">
-              <h3>推广素材</h3>
-              <button class="node" type="button" data-stage="advertising" aria-controls="inspector"><span class="node-icon" aria-hidden="true">◫</span><span><strong>广告架构</strong><small>整款商品</small></span><span class="state"></span></button>
-              <button class="node" type="button" data-stage="images" aria-controls="inspector"><span class="node-icon" aria-hidden="true">◇</span><span><strong>图片规划</strong><small>按 SKU · 主图 / 副图 / A+</small></span><span class="state"></span></button>
-            </div>
-          </div>
-          <div class="next"><span>下一步</span><p id="next" role="status"></p></div>
-        </section>
+        <div class="next"><span>下一步</span><p id="next" role="status"></p></div>
         <section class="module" id="inspector" aria-labelledby="inspector-title">
           <div class="module-head">
             <div><h2 id="inspector-title" tabindex="-1"></h2><p id="inspector-scope"></p></div>
@@ -270,30 +240,38 @@
           <label class="reason" id="reason" hidden>退回原因 <textarea id="reason-input" rows="2" maxlength="300" placeholder="填写需要修改的具体内容"></textarea></label>
           <div class="actions">
             <button class="button primary" id="primary" type="button"></button>
+            <button class="button" id="new-draft" type="button" hidden>模拟生成新版</button>
             <button class="button" id="return" type="button" hidden>退回修改</button>
             <button class="button quiet" id="guide" type="button">操作指南</button>
           </div>
           <p class="notice" id="notice" role="status"></p>
         </section>
       </div>
-      <aside class="chat" aria-labelledby="chat-title">
-        <div class="section-head"><h2 id="chat-title">运营对话</h2><span class="badge">跟随商品和站点</span></div>
-        <div class="chat-body">
-          <p class="chat-context" id="chat-context"></p>
-          <div class="bubble" id="chat-summary" hidden></div>
-          <div class="bubble" data-speaker="user" id="chat-question" hidden></div>
-          <div class="bubble" id="chat-answer" role="status" hidden></div>
-        </div>
-        <div class="chat-prompts">
-          <button class="button" id="ask-blocker" type="button">现在卡在哪？</button>
-          <button class="button" id="ask-sku" type="button">查看图片 SKU</button>
-        </div>
-        <form class="compose" id="compose">
-          <label for="message">示例对话</label>
-          <textarea id="message" rows="2" placeholder="问当前进度，例如「可以生成 Listing 了吗？」" required></textarea>
-          <div class="actions"><button class="button primary" type="submit">发送</button></div>
-        </form>
-      </aside>
+      <div class="side">
+        <section class="versions" aria-labelledby="version-title">
+          <h2 id="version-title" tabindex="-1">Listing 版本</h2>
+          <p id="version-scope"></p>
+          <div class="version-list" id="version-list"></div>
+        </section>
+        <aside class="chat" aria-labelledby="chat-title">
+          <h2 id="chat-title">运营对话</h2>
+          <div class="chat-body">
+            <p class="chat-context" id="chat-context"></p>
+            <div class="bubble" id="chat-summary" hidden></div>
+            <div class="bubble" data-speaker="user" id="chat-question" hidden></div>
+            <div class="bubble" id="chat-answer" role="status" hidden></div>
+          </div>
+          <div class="chat-prompts">
+            <button class="button" id="ask-blocker" type="button">现在卡在哪？</button>
+            <button class="button" id="ask-sku" type="button">查看图片 SKU</button>
+          </div>
+          <form class="compose" id="compose">
+            <label for="message">示例对话</label>
+            <textarea id="message" rows="2" placeholder="可以生成 Listing 了吗？" required></textarea>
+            <div class="actions"><button class="button primary" type="submit">发送</button></div>
+          </form>
+        </aside>
+      </div>
     </div>
   </main>
   <dialog id="guide-dialog" aria-labelledby="guide-title">
@@ -307,7 +285,39 @@
       mat: { name: '硅胶烘焙垫', skus: ['DEMO-MAT-S', 'DEMO-MAT-M', 'DEMO-MAT-L'] },
       tray: { name: '金属收纳托盘', skus: ['DEMO-TRAY-S', 'DEMO-TRAY-L'] },
     };
-    const markets = { UK: '英国 UK', DE: '德国 DE' };
+    const markets = { UK: '英国 UK', DE: '德国 DE', FR: '法国 FR', IT: '意大利 IT', ES: '西班牙 ES' };
+    const localTitles = {
+      mat: {
+        UK: 'Reusable Silicone Baking Mat for Oven Trays',
+        DE: 'Wiederverwendbare Silikon-Backmatte für Backbleche',
+        FR: 'Tapis de cuisson réutilisable en silicone pour plaque de four',
+        IT: 'Tappetino da forno in silicone riutilizzabile per teglie',
+        ES: 'Tapete de silicona reutilizable para bandejas de horno',
+      },
+      tray: {
+        UK: 'Metal Organiser Tray for Desks and Shelves',
+        DE: 'Ablageschale aus Metall für Schreibtische und Regale',
+        FR: 'Plateau de rangement en métal pour bureau et étagère',
+        IT: 'Vassoio organizer in metallo per scrivania e scaffali',
+        ES: 'Bandeja organizadora metálica para escritorios y estantes',
+      },
+    };
+    const localTerms = {
+      mat: {
+        UK: ['baking mat', 'reusable oven mat'],
+        DE: ['Backmatte', 'wiederverwendbare Backmatte'],
+        FR: ['tapis de cuisson', 'tapis en silicone pour four'],
+        IT: ['tappetino da forno', 'tappetino da forno in silicone'],
+        ES: ['tapete de horno', 'tapete de silicona para horno'],
+      },
+      tray: {
+        UK: ['storage tray', 'metal organiser tray'],
+        DE: ['Ablageschale', 'Metall-Ablageschale'],
+        FR: ['plateau de rangement', 'plateau de rangement en métal'],
+        IT: ['vassoio organizer', 'vassoio organizer in metallo'],
+        ES: ['bandeja organizadora', 'bandeja organizadora metálica'],
+      },
+    };
     const definitions = {
       keywords: {
         title: '关键词库', file: 'keywords.md', detail: '来源行号与词条分类',
@@ -337,22 +347,43 @@
     };
     const dependencies = { listing: ['keywords', 'competitors'], advertising: ['listing'], images: ['listing'] };
     const states = new Map();
+    const listingVersions = new Map();
     const nodes = [...document.querySelectorAll('.node')];
+    const siteButtons = [...document.querySelectorAll('.site')];
     let productId = 'mat';
     let market = 'UK';
     let active = 'competitors';
     let sku;
     let showReason = false;
+    let versionView = null;
+
+    function scopeKey() {
+      return productId + '/' + market;
+    }
 
     function state() {
-      const key = productId + '/' + market;
+      const key = scopeKey();
       if (!states.has(key)) {
-        const initial = productId === 'mat' && market === 'UK'
-          ? { keywords: 'approved', competitors: 'review' }
-          : {};
+        const initial = {
+          'mat/UK': { keywords: 'approved', competitors: 'review' },
+          'mat/FR': { keywords: 'approved', competitors: 'approved', listing: 'approved' },
+        }[key] ?? {};
         states.set(key, initial);
       }
       return states.get(key);
+    }
+    function versions() {
+      const key = scopeKey();
+      if (!listingVersions.has(key)) {
+        const initial = key === 'mat/FR'
+          ? {
+              current: { number: 2, title: localTitles.mat.FR },
+              previous: { number: 1, title: 'Tapis de cuisson en silicone pour le four' },
+            }
+          : {};
+        listingVersions.set(key, { draft: null, current: null, previous: null, ...initial });
+      }
+      return listingVersions.get(key);
     }
     function storedKey(id) {
       return id === 'images' ? id + '/' + sku : id;
@@ -370,7 +401,8 @@
     }
     function updateDependents(id) {
       if (id === 'keywords' || id === 'competitors') {
-        if (state().listing) state().listing = 'stale';
+        versions().draft = null;
+        if (state().listing) state().listing = versions().current ? 'stale' : 'ready';
       }
       if (['keywords', 'competitors', 'listing'].includes(id)) {
         if (state().advertising) state().advertising = 'stale';
@@ -381,41 +413,43 @@
       }
     }
     function nextTask() {
-      const priority = ['listing', 'competitors', 'keywords', 'advertising', 'images'];
+      const priority = ['listing', 'keywords', 'competitors', 'advertising', 'images'];
       return priority.find(id => !['locked', 'approved'].includes(status(id)));
     }
     function hint() {
       const id = nextTask();
-      if (!id) return '当前站点与图片 SKU 的五个节点均已通过检验。';
+      if (!id) return '当前站点的五项任务均已通过检验。图片规划按所选 SKU 计算。';
       if (id === 'competitors' && status(id) === 'review' && status('keywords') === 'approved') {
         return '检验竞品分析，通过后即可开始整款 Listing。';
+      }
+      if (status('keywords') === 'ready' && status('competitors') === 'ready') {
+        return '准备本站点的关键词和竞品表。两项可以并行。';
       }
       const verbs = { review: '检验', draft: '保存', ready: '准备', returned: '修改', stale: '重新生成' };
       return verbs[status(id)] + definitions[id].title + '。';
     }
     function action(id) {
       const stage = status(id);
+      if (id === 'listing' && versionView === 'previous') return ['current', '返回当前版'];
       if (stage === 'locked') return ['go', '前往' + definitions[missing(id)[0]].title];
       if (stage === 'review' || stage === 'approved') return ['approve', stage === 'approved' ? '已检验通过' : '检验通过'];
+      if (stage === 'draft' && versionView === 'current') return ['draft', '打开待审草稿'];
       if (stage === 'draft') return ['save', '模拟保存 Listing'];
       const labels = { ready: '生成', returned: '更新', stale: '重新生成' };
       return ['generate', '模拟' + labels[stage] + definitions[id].title];
     }
-    function renderGraph(previous = {}) {
+    function renderTasks(previous = {}) {
       for (const node of nodes) {
         const id = node.dataset.stage;
-        node.dataset.state = status(id);
+        const stage = status(id);
+        node.dataset.state = stage;
         node.setAttribute('aria-pressed', String(id === active));
-        node.querySelector('.state').textContent = statusText[status(id)];
+        node.querySelector('.state').textContent = statusText[stage];
+        node.classList.toggle('is-opening', previous[id] === 'locked' && stage !== 'locked');
       }
       const reviewed = ids.filter(id => status(id) === 'approved').length;
       el('progress').value = reviewed;
       el('progress-text').textContent = reviewed + ' / 5 已通过';
-      for (const [id, kind] of [['inputs-route', 'listing'], ['outputs-route', 'advertising']]) {
-        const route = el(id);
-        route.dataset.open = String(status(kind) !== 'locked');
-        route.classList.toggle('is-opening', previous[kind] === 'locked' && status(kind) !== 'locked');
-      }
       el('next').textContent = hint();
     }
     function textNode(tag, text, className) {
@@ -450,11 +484,9 @@
         ]);
       }
       if (id === 'keywords') {
-        const terms = productId === 'mat' ? ['baking mat', 'reusable oven mat', 'Backmatte', 'wiederverwendbare Backmatte']
-          : ['storage tray', 'metal organiser tray', 'Ablageschale', 'Metall-Ablageschale'];
-        const offset = market === 'UK' ? 0 : 2;
+        const [core, tail] = localTerms[productId][market];
         return sampleTable(['词条', '分类', '来源'], [
-          [terms[offset], '核心词', '第 2 行'], [terms[offset + 1], '长尾词', '第 3 行'],
+          [core, '核心词', '第 2 行'], [tail, '长尾词', '第 3 行'],
         ]);
       }
       if (id === 'listing') {
@@ -467,16 +499,58 @@
       }
       return sampleTable(['图片组', '预览内容'], [['主副图', '1 张主图与 6 张副图'], ['A+', '4–7 个模块与逐图提示词']]);
     }
+    function listingEntry() {
+      const data = versions();
+      return versionView ? data[versionView] : data.draft ?? data.current;
+    }
+    function listingTitle(entry) {
+      if (!entry) return null;
+      if (entry.number) {
+        const section = document.createElement('div');
+        section.className = 'listing-title';
+        section.append(textNode('strong', '父体示例标题'), textNode('p', entry.title));
+        return section;
+      }
+      const label = textNode('label', '父体示例标题', 'listing-title');
+      const title = document.createElement('textarea');
+      title.id = 'listing-title-input';
+      title.rows = 2;
+      title.maxLength = 200;
+      title.value = entry.title;
+      title.addEventListener('input', () => { entry.title = title.value; });
+      label.append(title);
+      return label;
+    }
+    function renderVersions() {
+      const data = versions();
+      el('version-scope').textContent = markets[market] + ' / ' + products[productId].name;
+      const list = el('version-list');
+      list.replaceChildren();
+      for (const [id, label] of [['draft', '待审草稿'], ['current', '当前版'], ['previous', '上一版']]) {
+        const entry = data[id];
+        if (!entry) continue;
+        const button = textNode('button', label, 'button');
+        button.type = 'button';
+        button.dataset.version = id;
+        button.setAttribute('aria-pressed', String(active === 'listing' && listingEntry() === entry));
+        if (entry.number) button.append(textNode('span', 'v' + entry.number));
+        button.addEventListener('click', () => selectStage('listing', undefined, true, id));
+        list.append(button);
+      }
+      if (!data.current) list.append(textNode('p', '本站点还没有已保存的 Listing。'));
+    }
     function renderArtifact() {
       const definition = definitions[active];
       const stage = status(active);
       const artifact = el('artifact');
       artifact.replaceChildren();
+      const entry = active === 'listing' ? listingEntry() : null;
+      const viewingPrevious = active === 'listing' && versionView === 'previous';
       const scopeLabel = active === 'images' ? '图片 SKU' : '整款商品';
       el('inspector-title').textContent = definition.title;
       el('inspector-scope').textContent = markets[market] + ' / ' + scopeLabel;
-      el('artifact-status').dataset.state = stage;
-      el('artifact-status').textContent = statusText[stage];
+      el('artifact-status').dataset.state = viewingPrevious ? 'previous' : stage;
+      el('artifact-status').textContent = viewingPrevious ? '上一版 v' + entry.number : statusText[stage];
       if (active === 'images') {
         const label = textNode('label', '选择 SKU ');
         const select = document.createElement('select');
@@ -490,59 +564,69 @@
         label.append(select);
         artifact.append(label);
       }
-      const hasPreview = Boolean(state()[storedKey(active)]);
+      const hasPreview = active === 'listing' ? Boolean(entry) : Boolean(state()[storedKey(active)]);
       if (hasPreview) {
         const file = document.createElement('div');
         file.className = 'file';
         const identity = document.createElement('div');
         identity.append(textNode('strong', definition.file), textNode('small', definition.detail));
-        file.append(identity, textNode('span', stage === 'locked' ? '历史产物' : '产物预览', 'badge'));
-        artifact.append(file, preview(active));
+        const previewLabel = viewingPrevious || stage === 'locked' ? '历史产物' : '产物预览';
+        file.append(identity, textNode('span', previewLabel, 'badge'));
+        artifact.append(file);
+        if (entry) artifact.append(listingTitle(entry));
+        artifact.append(preview(active));
       } else if (stage === 'ready') {
         artifact.append(textNode('p', '当前范围还没有产物。', 'empty'));
       }
       const required = missing(active).map(id => definitions[id].title).join('和');
       const stageInstructions = {
+        draft: '先保存草稿，再进行人工检验。',
         locked: '先通过' + required + '的人工检验。',
         stale: '上游产物已更新，请重新生成后再检验。',
       };
-      el('review-copy').textContent = stageInstructions[stage] ?? definition.criteria;
+      el('review-copy').textContent = viewingPrevious ? '上一版为只读，可返回当前版继续运营。'
+        : stageInstructions[stage] ?? definition.criteria;
       const [kind, label] = action(active);
       const primary = el('primary');
       primary.textContent = label;
       primary.dataset.kind = kind;
-      primary.disabled = stage === 'approved';
-      el('return').hidden = !['review', 'approved'].includes(stage);
+      primary.disabled = kind === 'approve' && stage === 'approved';
+      el('new-draft').hidden = active !== 'listing' || viewingPrevious || !['review', 'approved'].includes(stage);
+      el('return').hidden = viewingPrevious || !['review', 'approved'].includes(stage);
       el('return').textContent = showReason ? '确认退回' : '退回修改';
       el('reason').hidden = !showReason;
     }
     function render(previous) {
       el('product-title').textContent = products[productId].name;
+      for (const button of siteButtons) button.setAttribute('aria-pressed', String(button.dataset.market === market));
       el('chat-context').textContent = products[productId].name + ' / ' + markets[market];
       const showEvidence = productId === 'mat' && market === 'UK';
       el('chat-summary').hidden = !showEvidence;
       el('chat-summary').textContent = showEvidence
         ? '示例竞品表第 3 行缺少我方尺寸，检验时可保留为「待核实」。'
         : '';
-      renderGraph(previous);
+      renderTasks(previous);
       renderArtifact();
+      renderVersions();
     }
     function resetReason() {
       showReason = false;
       el('reason-input').value = '';
     }
-    function selectStage(id, previous, focus = false) {
+    function selectStage(id, previous, focus = false, version = null) {
       active = id;
+      versionView = version;
       resetReason();
       el('notice').textContent = '';
       render(previous);
       el('inspector').classList.remove('is-changing');
       requestAnimationFrame(() => el('inspector').classList.add('is-changing'));
-      if (focus) el('inspector-title').focus({ preventScroll: !matchMedia('(max-width: 830px)').matches });
+      if (focus) el('inspector-title').focus({ preventScroll: !matchMedia('(max-width: 1000px)').matches });
     }
-    function switchScope() {
-      productId = el('product').value;
-      market = el('market').value;
+    function switchScope(nextProduct, nextMarket) {
+      if (productId === nextProduct && market === nextMarket) return;
+      productId = nextProduct;
+      market = nextMarket;
       sku = products[productId].skus[0];
       el('chat-question').hidden = true;
       el('chat-answer').hidden = true;
@@ -555,14 +639,28 @@
       el('chat-answer').textContent = answer;
       el('chat-answer').hidden = false;
     }
+    function beginListingDraft() {
+      versions().draft = { title: localTitles[productId][market] };
+      setStatus('listing', 'draft');
+      selectStage('listing', undefined, false, 'draft');
+      el('notice').textContent = '示例草稿已生成，保存后可检验。';
+      el('listing-title-input').focus();
+    }
     for (const node of nodes) node.addEventListener('click', () => selectStage(node.dataset.stage));
-    el('product').addEventListener('change', switchScope);
-    el('market').addEventListener('change', switchScope);
+    for (const button of siteButtons) {
+      button.addEventListener('click', () => switchScope(productId, button.dataset.market));
+    }
+    el('product').addEventListener('change', () => switchScope(el('product').value, market));
+    el('new-draft').addEventListener('click', beginListingDraft);
     el('primary').addEventListener('click', () => {
-      const before = { listing: status('listing'), advertising: status('advertising') };
+      const before = Object.fromEntries(ids.map(id => [id, status(id)]));
       const kind = el('primary').dataset.kind;
       if (kind === 'go') {
         selectStage(missing(active)[0], undefined, true);
+        return;
+      }
+      if (kind === 'current' || kind === 'draft') {
+        selectStage('listing', undefined, true, kind);
         return;
       }
       if (kind === 'approve') {
@@ -572,10 +670,27 @@
         el('notice').textContent = title + '已通过检验。';
         return;
       }
-      setStatus(active, active === 'listing' && kind === 'generate' ? 'draft' : 'review');
+      if (active === 'listing') {
+        const data = versions();
+        if (kind === 'generate') {
+          beginListingDraft();
+          return;
+        }
+        const title = data.draft.title.trim();
+        if (!title) {
+          el('notice').textContent = '请填写标题后再保存。';
+          el('listing-title-input').focus();
+          return;
+        }
+        data.previous = data.current;
+        data.current = { number: (data.previous?.number ?? 0) + 1, title };
+        data.draft = null;
+        versionView = 'current';
+      }
+      setStatus(active, 'review');
       updateDependents(active);
       render(before);
-      el('notice').textContent = status(active) === 'draft' ? '示例草稿已生成，保存后可检验。' : '示例产物待人工检验。';
+      el('notice').textContent = '示例产物待人工检验。';
     });
     el('return').addEventListener('click', () => {
       if (!showReason) {
@@ -605,7 +720,7 @@
     el('ask-blocker').addEventListener('click', () => reply('现在卡在哪？', hint()));
     el('ask-sku').addEventListener('click', () => {
       selectStage('images', undefined, true);
-      reply('当前查看哪个图片 SKU？', sku + '。可以在左侧图片规划区切换 SKU。');
+      reply('当前查看哪个图片 SKU？', sku + '。可以在图片规划区切换 SKU。');
     });
     el('compose').addEventListener('submit', event => {
       event.preventDefault();
