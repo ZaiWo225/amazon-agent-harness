@@ -12,6 +12,7 @@ test('native panel pairs navigation and opens a workspace chat only after the ta
   vm.runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {
     URLSearchParams,
     window: { __ModuleLoader__: { load: ({ factory }) => { plugin = factory(name => {
+      if (name === 'react-dom') return { createPortal() {} };
       assert.equal(name, 'react'); return React;
     }); } } },
   });
@@ -62,6 +63,15 @@ test('native panel pairs navigation and opens a workspace chat only after the ta
   props.onBack();
   assert.equal(selected, null);
   assert.equal(registrations.filter(x => x.entry.name.startsWith('sidebar.brand')).length, 2);
+  const workflow = registrations.find(x => x.entry.name === 'conversation.header.leading');
+  const workflowProps = workflow.entry.inject();
+  const workflowSelections = [];
+  const unsubscribe = workflowProps.subscribe(() => workflowSelections.push(workflowProps.currentProduct().id));
+  props.onWorkflow({ workspace_id: 'project', id: 'product' });
+  assert.equal(selected, null);
+  assert.equal(workflowProps.currentProduct().id, 'product');
+  assert.deepEqual(workflowSelections, ['product']);
+  unsubscribe();
   onCommand('editing-session', 'other-command', { kind: 'success', text: 'unrelated' });
   onCommand('inactive-session', 'pack-quantity', { kind: 'success', text: 'other session' });
   onCommand('editing-session', 'pack-quantity', { kind: 'success', text: 'saved' });

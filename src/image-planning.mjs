@@ -152,7 +152,7 @@ export function createImagePlanning(pool, complete, { readCompetitors, readListi
         const packagingChanged = context.pending.some(issue => issue.kind === 'packaging-review');
         const current = packagingChanged && listing.current?.evidence.archive?.version !== context.archive?.version ? null : listing.current;
         const variant = current?.document.variants.find(item => item.sku === context.skuCode);
-        const competitorRefs = competitorFindingReferences(competitor);
+        const competitorRefs = competitorFindingReferences(competitor, competitor?.workbook ? context : undefined);
         const excludedClaims = scopedSkillSupplement(writingSkill, scope)?.unverifiedClaims;
         const confirmedFacts = context.facts.flatMap(({ id, label, value }) => {
           if (!excludedClaims?.length || typeof value !== 'string') return [{ id, label, value }];

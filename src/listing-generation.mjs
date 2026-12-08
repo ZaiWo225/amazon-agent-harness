@@ -219,11 +219,7 @@ export function createListingGenerator(pool, complete, { readCompetitors, writin
       .toSorted((a, b) => categoryOrder.indexOf(a.category) - categoryOrder.indexOf(b.category))
       .slice(0, 120);
     const competitorReport = role === 'parent' ? null : await readCompetitors?.(scope);
-    const currentFacts = new Map(context.facts.map(({ id, label, value }) => [id, { label, value }]));
-    const originalFacts = new Map((competitorReport?.facts ?? []).map(({ id, label, value }) => [id, { label, value }]));
-    const competitorRefs = competitorFindingReferences(competitorReport).filter((_reference, index) =>
-      competitorReport.findings[index].factIds.every(id =>
-        currentFacts.has(id) && originalFacts.has(id) && isDeepStrictEqual(currentFacts.get(id), originalFacts.get(id))));
+    const competitorRefs = competitorFindingReferences(competitorReport, context);
     const sourceFacts = context.facts.flatMap(({ id, label, value }) => {
       if (typeof value !== 'string' || !excluded?.length) return [{ id, label, value }];
       const usable = value.split(/[，；。;]/u).filter(part => !findUnverifiedClaim(part, excluded)).join('；').trim();

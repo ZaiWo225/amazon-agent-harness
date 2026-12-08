@@ -14,6 +14,7 @@ const competitorMigration = new URL('../sql/007-competitor-analysis.sql', import
 const workflowMigration = new URL('../sql/008-sku-workflow-reports.sql', import.meta.url);
 const productWorkflowMigration = new URL('../sql/009-product-workflows.sql', import.meta.url);
 const workflowReviewMigration = new URL('../sql/010-workflow-reviews.sql', import.meta.url);
+const competitorWorkbookMigration = new URL('../sql/011-competitor-workbook.sql', import.meta.url);
 export const quantityImportTables = ['workspaces', 'products', 'skus', 'agent_facts', 'management_trash', 'assets',
   'artifacts', 'tasks', 'artifact_versions', 'archive_edit_receipts'];
 const identifier = '[a-zA-Z0-9_-]{1,80}';
@@ -34,7 +35,7 @@ export async function initializeQuantityRehearsal(pool, sourceSchema) {
   if (!/^amazon_stage_[a-f0-9]{24}$/.test(sourceSchema ?? '')) throw new Error('Invalid migration stage');
   const migrations = await Promise.all(
     [chatMigration, archiveMigration, keywordMigration, listingMigration, competitorMigration, workflowMigration, productWorkflowMigration,
-      workflowReviewMigration]
+      workflowReviewMigration, competitorWorkbookMigration]
       .map(file => readFile(file, 'utf8')));
   const ddl = await readFile(migration, 'utf8');
   return transaction(pool, async db => {

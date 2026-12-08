@@ -145,10 +145,22 @@ async function readContext(db, scope, includeAllKeywords) {
     archive: reference, facts, keywordRevision: library.revision, keywords, pending };
 }
 
-export function readListingContext(pool, scope, { includeAllKeywords = false } = {}) {
+export function readListingContext(pool, scope, { includeAllKeywords = false, includeSkuBaselines = false } = {}) {
   return transaction(pool, async db => {
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-    return readContext(db, scope, includeAllKeywords);
+    const context = await readContext(db, scope, includeAllKeywords);
+    if (!includeSkuBaselines || scope.sku !== null || context.skuCodes.length <= 1) return context;
+    const { skus } = await readListingTarget(db, scope);
+    const common = new Set(context.facts.map(fact => fact.id));
+    const skuBaselines = [];
+    for (const [index, sku] of skus.entries()) {
+      const variant = await readContext(db, { ...scope, sku: sku.id }, false);
+      const facts = variant.facts.filter(fact => !common.has(fact.id)).map(fact => ({
+        ...fact, id: `variant[${index}].${fact.id}`, baseId: fact.id, skuCode: sku.code,
+      }));
+      skuBaselines.push({ sku: sku.code, facts });
+    }
+    return { ...context, skuBaselines };
   });
 }
 

@@ -23,6 +23,8 @@ import { createListingGenerator, listingGenerationHandler } from '../src/listing
 import { harnessTextCompletion } from '../src/harness-completion.mjs';
 import { createProductListingStore } from '../src/product-listings.mjs';
 import { createCompetitorAnalysis, competitorAnalysisHandler } from '../src/competitor-analysis.mjs';
+import { competitorWorkbook } from './fixtures/competitor-workbook.mjs';
+import { readCompetitorWorkbook } from '../src/competitor-workbook.mjs';
 import { createAdArchitecture } from '../src/ad-architecture.mjs';
 import { createImagePlanning } from '../src/image-planning.mjs';
 import { skuWorkflowHandler } from '../src/sku-workflow-reports.mjs';
@@ -132,6 +134,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await checkPinnedKeywordClassification(pool);
       await checkSharedOperations(pool);
       await checkWorkflowReview(pool);
+      await checkWorkflowFiles(pool);
       await checkLocalCatalogAppend(pool, root, bundle, stagingSchema);
       await checkPackGroup(pool);
     } finally {
@@ -640,6 +643,55 @@ async function checkCompetitorAnalysis(pool) {
   assert.equal((await call(scope, update)).status, 502);
   assert.deepEqual((await (await call(scope)).json()).report, report);
   assert.equal((await (await call({ ...scope, country: 'DE' })).json()).report, null);
+}
+
+async function checkWorkflowFiles(pool) {
+  const scope = { workspace: 'w2', product: 'p2', country: 'UK' };
+  const library = createKeywordLibrary(pool);
+  const state = await library.read(scope);
+  await library.save(scope, { action: 'import', format: 'markdown', revision: state.revision,
+    operationId: randomUUID(), source: 'keywords.md',
+    text: '精准核心词\n- **markdown core term**\n## 否定词\n`markdown negative term`\n~~~\nnot a keyword\n~~~' });
+  const imported = (await library.read(scope)).entries.filter(item => item.source.label === 'keywords.md');
+  assert.deepEqual(imported.map(item => [item.term, item.category, item.source.line]),
+    [['markdown core term', 'core', 2], ['markdown negative term', 'negative', 4]]);
+
+  const asins = Array.from({ length: 7 }, (_, index) => 'B0SYNTH00' + (index + 1));
+  let calls = 0;
+  const service = createCompetitorAnalysis(pool, async (system, input) => {
+    assert.match(system, /工作表与原始行号/);
+    calls++;
+    const { sources } = JSON.parse(input);
+    const quote = 'Pot, box of four';
+    return { model: { provider: 'test', name: 'xlsx-fixture' }, raw: JSON.stringify({
+      competitors: sources.map(({ asin }) => ({ asin, tier: '待核实', quote, positioning: '同品类，规格待核实',
+        action: '按原表核对', remark: '与我方直接对标待核实。', conclusion: '原表列出每包四件。' })),
+      findings: [{ asin: sources[0].asin, kind: 'opportunity', dimension: '包装', comparison: '我方售价待核实',
+        quote, factIds: [], action: '确认价格' }], gaps: ['我方售价待核实'],
+    }) };
+  });
+  const route = competitorAnalysisHandler(service);
+  const current = await service.read({ ...scope, sku: null });
+  const operationId = randomUUID();
+  const payload = { operationId, expectedVersion: current?.version ?? null, filename: 'source.xlsx',
+    workbook: competitorWorkbook(asins).toString('base64') };
+  const request = (params, init) => new Request('http://localhost/?' + new URLSearchParams(params), init);
+  const post = () => route(request(scope, { method: 'POST', body: JSON.stringify(payload) }));
+  const result = await post();
+  assert.equal(result.status, 200, JSON.stringify(await result.clone().json()));
+  const { report } = await result.json();
+  assert.equal(report.workbook.rows, 7);
+  assert.equal(report.competitors.length, 7);
+  assert.deepEqual((await (await post()).json()).report, report);
+  assert.equal(calls, 2);
+  const download = await route(request({ ...scope, download: operationId }));
+  assert.equal(download.status, 200);
+  assert.match(download.headers.get('content-disposition'), /attachment/);
+  assert.deepEqual(readCompetitorWorkbook(Buffer.from(await download.arrayBuffer()), 'UK', 'amazon.co.uk')
+    .sources.map(source => source.asin), asins);
+  assert.equal((await route(request({ ...scope, country: 'DE', download: operationId }))).status, 404);
+  assert.equal((await route(request({ ...scope, workspace: 'w', download: operationId }))).status, 404);
+  assert.equal((await route(request({ ...scope, download: randomUUID() }))).status, 404);
 }
 
 async function checkAdArchitecture(pool) {

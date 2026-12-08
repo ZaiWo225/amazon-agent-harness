@@ -21,6 +21,40 @@ function validateScope({ workspace, product, country }) {
       || !keywordCountries.includes(country)) throw new KeywordError('项目、产品或站点无效。');
 }
 
+function markdownKeywords(source) {
+  const headings = [
+    [/^(?:精准)?核心(?:关键词|词)$/u, 'core'],
+    [/^长尾(?:关键词|词)$/u, 'long-tail'],
+    [/^(?:[\p{Script=Han}]{1,5}站)?竞品(?:关键词|词|asin)$/iu, 'competitor'],
+    [/^(?:否定|排除)(?:关键词|词)$/u, 'negative'],
+  ];
+  let category = 'unclassified';
+  let fence = '';
+  return source.split(/\r\n?|\n/u).flatMap((value, index) => {
+    let term = value.trim();
+    const marker = term.match(/^(`{3,}|~{3,})/u)?.[1];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = '';
+      return [];
+    }
+    if (fence || !term || /^(?:<!--|\[.+\]:\s|>|https?:\/\/|[-*_]{3,}$)/u.test(term)) return [];
+    const heading = term.replace(/^#{1,6}\s+/u, '').replace(/[*_`：:]/gu, '').trim();
+    const found = headings.find(([pattern]) => pattern.test(heading));
+    if (found || /^#{1,6}\s/u.test(term)) {
+      category = found?.[1] ?? 'unclassified';
+      return [];
+    }
+    if (term.startsWith('|')) {
+      term = term.split('|')[1]?.trim() ?? '';
+      if (!term || /^(?:[:\s-]+|关键词|keyword|搜索词)$/iu.test(term)) return [];
+    }
+    term = term.replace(/^(?:[-*+]\s+|\d+[.)]\s+)/u, '').trim();
+    const wrapped = term.match(/^(\*\*|`)(.+)\1$/u);
+    return [{ term: wrapped?.[2] ?? term, line: index + 1, category }];
+  }).filter(row => row.term);
+}
+
 function parseEdit(edit) {
   if (!edit || typeof edit.operationId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(edit.operationId)
       || !Number.isSafeInteger(edit.revision) || edit.revision < 0) {
@@ -36,8 +70,10 @@ function parseEdit(edit) {
       || typeof edit.source !== 'string' || !edit.source.trim() || edit.source.length > 200) {
     throw new KeywordError('请填写来源和关键词，每行一条，最多 60000 个字符。');
   }
-  const lines = edit.text.split(/\r\n?|\n/u).map((value, index) => ({ term: value.trim(), line: index + 1 }))
-    .filter(row => row.term);
+  const lines = edit.format === 'markdown' && /\.md$/iu.test(edit.source.trim())
+    ? markdownKeywords(edit.text)
+    : edit.text.split(/\r\n?|\n/u).map((value, index) => ({ term: value.trim(), line: index + 1 }))
+      .filter(row => row.term);
   if (!lines.length || lines.length > maxTerms || lines.some(row => row.term.length > 250 || keyFor(row.term).length > 500)) {
     throw new KeywordError('请输入 1–5000 行关键词，每条最多 250 个字符。');
   }
@@ -53,10 +89,10 @@ async function assertProduct(db, { workspace, product }, lock) {
   if (!rowCount) throw new KeywordError('在此项目找不到该产品。', 404);
 }
 
-function keepFirst(entries, term, source) {
+function keepFirst(entries, term, source, category = 'unclassified') {
   if (typeof term !== 'string' || !term.trim()) return;
   const key = keyFor(term);
-  if (!entries.has(key)) entries.set(key, { key, term: term.trim(), category: 'unclassified', source });
+  if (!entries.has(key)) entries.set(key, { key, term: term.trim(), category, source });
 }
 
 // Callers verify product ownership in this transaction before reading.
@@ -142,8 +178,8 @@ export function createKeywordLibrary(pool, { classifier, rule } = {}) {
         const entries = new Map(library.entries.map(entry => [entry.key, entry]));
         let added = 0;
         if (action.action === 'import') {
-          for (const { term, line } of action.lines) {
-            keepFirst(entries, term, { kind: 'import', label: action.source, sha256: action.sha256, line });
+          for (const { term, line, category } of action.lines) {
+            keepFirst(entries, term, { kind: 'import', label: action.source, sha256: action.sha256, line }, category);
           }
           added = entries.size - library.entries.length;
         } else if (classification) {

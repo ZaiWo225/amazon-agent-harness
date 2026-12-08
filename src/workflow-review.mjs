@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { readCompetitorReport } from './competitor-analysis.mjs';
 import { readSiteKeywords } from './keyword-library.mjs';
 import { ListingContextError, readListingTarget } from './listing-context.mjs';
@@ -48,6 +49,9 @@ export function createWorkflowReview(pool) {
     const checkReferences = report => report.listingVersion === assetVersions.listing &&
       String(report.keywordRevision) === String(keywords.revision) && report.competitorVersion === assetVersions.competitors;
     const outdated = {
+      competitors: competitor?.workbook &&
+        (String(competitor.archive?.version ?? '') !== String(archive.versions[0]?.version ?? '') ||
+          (competitor.skuCodes && !isDeepStrictEqual(competitor.skuCodes, target.skus.map(sku => sku.code)))),
       listing: listing && (String(listing.evidence?.keywordRevision) !== String(keywords.revision) ||
         String(listing.evidence?.archive?.version ?? '') !== String(archive.versions[0]?.version ?? '') ||
         target.skus.some(sku => !listing.document?.variants?.some(variant => variant.sku === sku.code)) ||

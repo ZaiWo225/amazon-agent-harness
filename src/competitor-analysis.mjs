@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { ListingContextError, readListingContext, readListingTarget } from './listing-context.mjs';
-import { QuantityError } from './quantity-archive.mjs';
+import { QuantityError, readProductArchive } from './quantity-archive.mjs';
 import { transaction } from './postgres-products.mjs';
 import { rulePrompt } from './amazon-rules.mjs';
+import { exportCompetitorWorkbook, readCompetitorWorkbook, workbookLimit } from './competitor-workbook.mjs';
 
 const hosts = { UK: 'amazon.co.uk', DE: 'amazon.de', FR: 'amazon.fr', IT: 'amazon.it', ES: 'amazon.es' };
 const tierLabels = new Map([['直接竞品', 'A'], ['成长竞品', 'B'], ['标杆竞品', 'S'], ['待核实', '待核实'], ['待验证', '待核实']]);
@@ -23,17 +25,26 @@ const system = [
   '逐项给出简洁结论，每个 ASIN 至多输出三条 findings。除原文摘录和 ASIN 外使用中文。gaps 列待核实资料。',
 ].join('\n');
 
-export function competitorFindingReferences(report) {
-  return (report?.findings ?? []).map((item, index) => ({
-    id: 'c' + (index + 1), asin: item.asin,
-    url: report.sources.find(source => source.asin === item.asin).url,
-    quote: item.quote, dimension: item.dimension, action: item.action, version: report.version,
-  }));
+export function competitorFindingReferences(report, context) {
+  const facts = new Map((report?.facts ?? []).map(fact => [fact.id, fact]));
+  return (report?.findings ?? []).flatMap((item, index) => {
+    if (context && !item.factIds.every(id => {
+      const original = facts.get(id);
+      if (!original || (original.skuCode && context.skuCode !== original.skuCode)) return false;
+      const current = context.facts.find(fact => fact.id === (original.baseId ?? id));
+      return current?.label === original.label && isDeepStrictEqual(current.value, original.value);
+    })) return [];
+    return [{
+      id: 'c' + (index + 1), asin: item.asin,
+      url: report.sources.find(source => source.asin === item.asin).url,
+      quote: item.quote, dimension: item.dimension, action: item.action, version: report.version,
+    }];
+  });
 }
 
-function text(value, max, status = 400) {
+function text(value, max, status = 400, label) {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) {
-    fail('竞品分析的文本为空、过长或格式无效。', status);
+    fail(label ? `${label}为空、超过 ${max} 字符或格式无效。` : '竞品分析的文本为空、过长或格式无效。', status);
   }
   return value.trim();
 }
@@ -66,7 +77,7 @@ function sourcesFor(body, country) {
   return entries;
 }
 
-function parseReport(raw, context, sources) {
+function parseReport(raw, context, sources, workbook) {
   let data;
   try {
     data = JSON.parse(raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, '$1'));
@@ -78,7 +89,7 @@ function parseReport(raw, context, sources) {
   const byFact = new Map(context.facts.map(fact => [fact.id, fact]));
   function cite(item) {
     const source = byAsin.get(item?.asin);
-    const quote = text(item?.quote, 240, 502);
+    const quote = text(item?.quote, 240, 502, '证据原文 quote');
     if (!source || quote.length < 3 || !source.evidence.includes(quote)) {
       fail('模型引用的竞品原文无法在录入证据中核对。', 502);
     }
@@ -86,22 +97,26 @@ function parseReport(raw, context, sources) {
   }
   const competitors = data.competitors.map(item => {
     const citation = cite(item);
-    const label = text(item.tier, 60, 502).normalize('NFKC');
+    const label = text(item.tier, 60, 502, '分层 tier').normalize('NFKC');
     const tier = label.match(/^([ABS])(?:$|[\s:()—-])/u)?.[1] ?? tierLabels.get(label);
     if (!tier) fail('竞品分层无效。', 502);
-    return { ...citation, tier, positioning: text(item.positioning, 500, 502), action: text(item.action, 500, 502) };
+    return { ...citation, tier, positioning: text(item.positioning, 500, 502, '定位 positioning'),
+      action: text(item.action, 500, 502, '建议 action'),
+      ...(workbook && { remark: text(item.remark, 1300, 502, '备注 remark'),
+        conclusion: text(item.conclusion, 1100, 502, '结论 conclusion') }) };
   });
   if (new Set(competitors.map(item => item.asin)).size !== sources.length) fail('模型漏掉了目标竞品。', 502);
   const findings = data.findings.map(item => {
     const citation = cite(item);
-    if (!['advantage', 'weakness', 'opportunity'].includes(item.kind) || !Array.isArray(item.factIds) ||
-        item.factIds.length > 20 || item.factIds.some(id => !byFact.has(id)) ||
-        (item.kind !== 'opportunity' && !item.factIds.length)) fail('对比结论缺少可核对的我方事实。', 502);
-    return { ...citation, kind: item.kind, dimension: text(item.dimension, 120, 502),
-      comparison: text(item.comparison, 600, 502), action: text(item.action, 600, 502),
-      factIds: [...new Set(item.factIds)] };
+    if (!['advantage', 'weakness', 'opportunity'].includes(item.kind)) fail('结论 kind 必须为 advantage、weakness 或 opportunity。', 502);
+    const factIds = item.kind === 'opportunity' ? item.factIds ?? [] : item.factIds;
+    if (!Array.isArray(factIds) || factIds.length > 20 || factIds.some(id => !byFact.has(id)) ||
+        (item.kind !== 'opportunity' && !factIds.length)) fail('对比结论缺少可核对的我方事实。', 502);
+    return { ...citation, kind: item.kind, dimension: text(item.dimension, 120, 502, '比较维度 dimension'),
+      comparison: text(item.comparison, 600, 502, '对比 comparison'), action: text(item.action, 600, 502, '建议 action'),
+      factIds: [...new Set(factIds)] };
   });
-  return { competitors, findings, gaps: data.gaps.map(value => text(value, 300, 502)) };
+  return { competitors, findings, gaps: data.gaps.map(value => text(value, 300, 502, '待核实资料 gaps')) };
 }
 
 export async function readCompetitorReport(db, scope, legacySkus = []) {
@@ -131,6 +146,18 @@ export function createCompetitorAnalysis(pool, complete, { rule } = {}) {
   }
   return {
     read,
+    async download(scope, version) {
+      if (!isVersion(version)) fail('分析结果版本无效。');
+      return transaction(pool, async db => {
+        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+        await readListingTarget(db, scope);
+        const { rows: [row] } = await db.query(`SELECT workbook FROM amazon_quantity.competitor_analysis
+          WHERE workspace_id=$1 AND product_id=$2 AND sku_id IS NOT DISTINCT FROM $3::text
+            AND country=$4 AND report->>'version'=$5`, [...scopeKeys(scope), version]);
+        if (!row?.workbook) fail('找不到该版本的竞品分析 Excel，请刷新当前报告。', 404);
+        return row.workbook;
+      });
+    },
     async readForSku(scope) {
       if (scope.sku === null) return read(scope);
       return transaction(pool, async db => {
@@ -144,36 +171,90 @@ export function createCompetitorAnalysis(pool, complete, { rule } = {}) {
       if (!isVersion(body?.operationId) || !(body.expectedVersion === null || isVersion(body.expectedVersion))) {
         fail('竞品分析请求版本无效。');
       }
-      const sources = sourcesFor(body.sources, scope.country);
-      const inputHash = createHash('sha256').update(JSON.stringify(sources)).digest('hex');
+      let workbook;
+      let upload;
+      if (body.workbook !== undefined) {
+        const filename = text(body.filename, 200);
+        if (!/\.xlsx$/iu.test(filename) || typeof body.workbook !== 'string' ||
+          body.workbook.length > Math.ceil(workbookLimit / 3) * 4) fail('请选择 16 MB 以内的 .xlsx 竞品数据文件。');
+        upload = Buffer.from(body.workbook, 'base64');
+        workbook = readCompetitorWorkbook(upload, scope.country, Object.hasOwn(hosts, scope.country) ? hosts[scope.country] : null);
+      }
+      const sources = workbook?.sources ?? sourcesFor(body.sources, scope.country);
+      const inputHash = createHash('sha256').update(upload ?? JSON.stringify(sources)).digest('hex');
       const current = await read(scope);
       if (verifyVersion(current, body, inputHash)) return current;
-      const context = await readListingContext(pool, scope);
-      const input = JSON.stringify({
+      const context = await readListingContext(pool, scope, { includeSkuBaselines: !!workbook });
+      const factInput = ({ id, label, value }) => ({ id, label, value });
+      const baseInput = {
         product: context.productName, sku: context.skuCode, skuCodes: context.skuCodes, country: scope.country,
         currency: scope.country === 'UK' ? 'GBP' : 'EUR',
-        facts: context.facts.map(({ id, label, value }) => ({ id, label, value })),
+        facts: context.facts.map(factInput),
+        skuBaselines: context.skuBaselines?.map(({ sku, facts }) => ({ sku, facts: facts.map(factInput) })),
         keywords: context.keywords.slice(0, 60).map(({ term, category }) => ({ term, category })),
-        sources: sources.map(({ url, ...source }) => source),
-      });
-      if (Buffer.byteLength(input) > 65_000) fail('分析资料过长，请缩短摘录。', 413);
-      signal?.throwIfAborted();
-      const instructions = scope.sku === null ? system + '\n为所有 skuCodes 共用的商品生成一份站点报告。仅以输入的共用事实对比，不把竞品规格推断为任何子体的规格。' : system;
-      const { raw, model } = await complete(rulePrompt(instructions, rule), input, signal);
-      const result = parseReport(raw, context, sources);
+      };
+      let instructions = system;
+      if (scope.sku === null) instructions += '\n为所有 skuCodes 共用的商品生成一份站点报告，不把竞品规格推断为任何子体的规格。';
+      if (workbook) instructions += [
+        '\n竞品证据全部来自 Excel；locator 是工作表与原始行号。品牌、类目、BSR、销量等按表格对比，把原始指标和推断分开。',
+        'Excel 模式的 competitors 每一项必须包含 {asin,tier,positioning,quote,action,remark,conclusion} 七个字段。remark 和 conclusion 都必须是非空字符串。',
+        'remark 写直接对标关系、价量/单件价、我方优势及弱势、分层与动作。conclusion 写逐行对比结论。',
+        '有 skuBaselines 时按已确认规格找最近的 SKU 并标明编码；全款结论避免误用单一子体事实。',
+        '只有我方和竞品确认同币种、同规格和数量时才作单件价对比。没有包装数量或我方售价时写待核实，不把变体数当包装数。',
+        '缺失的厚度、尺寸、评论内容、售价或商品能力需要标明。每条证据引用尽量选短而原样的字段值。',
+      ].join('\n');
+      const facts = [...context.facts, ...(context.skuBaselines ?? []).flatMap(row => row.facts)];
+      if (workbook && !facts.length) {
+        instructions += '\n本次没有已确认的我方事实。所有 findings 的 kind 一律填 "opportunity"，factIds 一律填 []。' +
+          '聚焦表内能观察到的竞品差异、待核实项或运营机会。所有备注和结论中，我方优劣与直接对标均列为待核实。';
+      }
+      const result = { competitors: [], findings: [], gaps: [] };
+      let model;
+      for (let offset = 0; offset < sources.length; offset += 6) {
+        const group = workbook ? sources.slice(offset, offset + 6) : sources;
+        const input = JSON.stringify({ ...baseInput, sources: group.map(({ url, ...source }) => source) });
+        if (Buffer.byteLength(input) > 65_000) fail('单批分析资料过长，请精简工作表中的长文本。', 413);
+        signal?.throwIfAborted();
+        const prompt = rulePrompt(instructions, rule);
+        let completion = await complete(prompt, input, signal);
+        let section;
+        try {
+          section = parseReport(completion.raw, { facts }, group, workbook);
+        } catch (error) {
+          if (!workbook || !(error instanceof ListingContextError)) throw error;
+          completion = await complete(prompt + '\n上次未通过校验：' + error.message +
+            '请重新输出完整 JSON。保留所有必填字段，引用 evidence 中原样的短词句。', input, signal);
+          section = parseReport(completion.raw, { facts }, group, workbook);
+        }
+        model = completion.model;
+        result.competitors.push(...section.competitors);
+        result.findings.push(...section.findings);
+        result.gaps.push(...section.gaps);
+        if (!workbook) break;
+      }
+      result.gaps = [...new Set(result.gaps)];
       const report = { version: body.operationId, scope, inputHash, model, createdAt: new Date().toISOString(),
         ...(rule && { ruleSet: rule.stamp }),
         productName: context.productName, skuCode: context.skuCode, skuCodes: context.skuCodes,
-        archive: context.archive, facts: context.facts,
-        keywordRevision: context.keywordRevision, sources, ...result };
+        archive: context.archive, facts,
+        keywordRevision: context.keywordRevision, sources, ...result,
+        ...(workbook && { workbook: { filename: body.filename.trim(), sha256: inputHash, rows: sources.length } }) };
+      const spreadsheet = workbook ? exportCompetitorWorkbook(workbook, report) : null;
       return transaction(pool, async db => {
         const target = await readListingTarget(db, scope, { lock: true });
         const live = await readCompetitorReport(db, scope, target.skus?.map(sku => sku.id));
         if (verifyVersion(live, body, inputHash)) return live;
+        if (workbook) {
+          const archive = await readProductArchive(db, 'amazon_quantity', scope.workspace, scope.product, { includeArtifactId: true });
+          if ((archive.versions[0]?.version ?? null) !== (context.archive?.version ?? null) ||
+            (target.skus && !isDeepStrictEqual(target.skus.map(sku => sku.code), context.skuCodes))) {
+            fail('生成期间商品资料已更新，请核对资料后重新分析。', 409);
+          }
+        }
         signal?.throwIfAborted();
-        await db.query(`INSERT INTO amazon_quantity.competitor_analysis (workspace_id,product_id,sku_id,country,report)
-          VALUES ($1,$2,$3,$4,$5) ON CONFLICT (workspace_id,product_id,sku_id,country) DO UPDATE SET report=excluded.report`,
-        [...scopeKeys(scope), report]);
+        await db.query(`INSERT INTO amazon_quantity.competitor_analysis (workspace_id,product_id,sku_id,country,report,workbook)
+          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (workspace_id,product_id,sku_id,country)
+          DO UPDATE SET report=excluded.report, workbook=excluded.workbook`, [...scopeKeys(scope), report, spreadsheet]);
         signal?.throwIfAborted();
         return report;
       });
@@ -188,11 +269,21 @@ export function competitorAnalysisHandler(service) {
     const params = new URL(request.url).searchParams;
     const scope = Object.fromEntries(['workspace', 'product', 'sku', 'country'].map(key => [key, params.get(key)]));
     try {
-      if (request.method === 'GET') return json({ report: await service.read(scope) });
+      if (request.method === 'GET') {
+        if (!params.has('download')) return json({ report: await service.read(scope) });
+        const data = await service.download(scope, params.get('download'));
+        return new Response(data, { headers: {
+          'cache-control': 'no-store',
+          'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'content-disposition': "attachment; filename=competitor-analysis.xlsx; filename*=UTF-8''" +
+            encodeURIComponent(`竞品分析结果-${scope.country}.xlsx`),
+        } });
+      }
       const raw = await request.text();
-      if (Buffer.byteLength(raw) > 65_000) return json({ error: '分析资料过长。' }, 413);
+      if (Buffer.byteLength(raw) > Math.ceil(workbookLimit / 3) * 4 + 4096) return json({ error: '分析资料过长。' }, 413);
       let body;
       try { body = JSON.parse(raw); } catch { fail('竞品分析请求格式无效。'); }
+      if (body?.workbook === undefined && Buffer.byteLength(raw) > 65_000) fail('分析资料过长。', 413);
       if (running) return json({ error: '已有竞品分析正在生成。' }, 429);
       running = true;
       try {

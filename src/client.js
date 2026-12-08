@@ -3,6 +3,7 @@ window.__ModuleLoader__.load({
   id: 'amazon-agent-harness-p0',
   factory(require) {
     const React = require('react');
+    const { createPortal } = require('react-dom');
     const h = React.createElement;
     const panelId = 'amazon-data';
     function Mark({ size = 24 }) {
@@ -181,8 +182,7 @@ window.__ModuleLoader__.load({
     const keywordCategories = { unclassified: '未分类', core: '核心词', 'long-tail': '长尾词', competitor: '竞品词', negative: '否定词' };
     function KeywordLibrary({ product, country, skus, onChange }) {
       const [library, setLibrary] = React.useState(null);
-      const [source, setSource] = React.useState('');
-      const [terms, setTerms] = React.useState('');
+      const [file, setFile] = React.useState(null);
       const [filter, setFilter] = React.useState('');
       const [limit, setLimit] = React.useState(50);
       const [busy, setBusy] = React.useState(false);
@@ -229,16 +229,28 @@ window.__ModuleLoader__.load({
         }
       }
       const entries = library?.entries.filter(entry => !filter || entry.category === filter) ?? [];
+      async function importFile(event) {
+        event.preventDefault();
+        if (!file || busy) return;
+        setBusy(true);
+        try {
+          if (!/\.md$/iu.test(file.name) || file.size > 240000) throw new Error('请选择 UTF-8 编码的 .md 关键词文件。');
+          const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+          if (!lifetime.current.aborted) await save({ action: 'import', format: 'markdown', source: file.name, text: content });
+        } catch (error) {
+          if (!lifetime.current.aborted) setMessage(error instanceof TypeError ? '关键词文件须使用 UTF-8 编码。' : error.message);
+        } finally {
+          if (!lifetime.current.aborted) setBusy(false);
+        }
+      }
       return h('section', { 'aria-label': '站点关键词库' },
         h(OperationGuide, { workflow: 'keywords' }),
         h('p', { role: 'status' }, message || (library ? `共 ${library.entries.length} 条关键词` : '正在读取关键词…')),
         library && h(React.Fragment, null,
-          h('form', { onSubmit: event => { event.preventDefault(); if (!busy) save({ action: 'import', source, text: terms }); } },
-            h('label', null, '来源 ', h('input', { value: source, required: true, maxLength: 200, onChange: e => setSource(e.target.value) })),
-            h('label', { style: { display: 'block' } }, '关键词（每行一条）',
-              h('textarea', { rows: 5, value: terms, required: true, maxLength: 60000, style: { display: 'block', width: '100%' },
-                onChange: e => setTerms(e.target.value) })),
-            h('button', { type: 'submit', disabled: busy, className: 'amazon-action' }, '导入关键词')),
+          h('form', { onSubmit: importFile, className: 'amazon-flow-file' },
+            h('label', null, '关键词库文件（.md）', h('input', { type: 'file', accept: '.md', required: true,
+              disabled: busy, onChange: e => setFile(e.target.files[0] ?? null) })),
+            h('button', { type: 'submit', disabled: busy || !file, className: 'amazon-action amazon-action--primary' }, '导入关键词')),
           h('label', null, '分类依据 SKU ', h('select', { value: sku, disabled: busy, onChange: e => setSku(e.target.value) },
             skus.map(row => h('option', { value: row.id, key: row.id }, row.code)))),
           h('button', { type: 'button', className: 'amazon-action',
@@ -487,7 +499,6 @@ window.__ModuleLoader__.load({
             h('small', null, '竞品报告版本 ' + reference.version))))));
     }
 
-    const newCompetitor = () => ({ id: crypto.randomUUID(), url: '', evidence: '', price: '', quantity: '' });
     function CompetitorReport({ report, country }) {
       const currency = country === 'UK' ? '£' : '€';
       const labels = { advantage: '优势', weakness: '弱势', opportunity: '差异化机会' };
@@ -520,10 +531,18 @@ window.__ModuleLoader__.load({
           h('ul', null, report.gaps.map((gap, index) => h('li', { key: index }, gap)))));
     }
 
+    function fileAsBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',') + 1));
+        reader.onerror = () => reject(new Error('无法读取选择的 Excel 文件。'));
+        reader.readAsDataURL(file);
+      });
+    }
     function CompetitorEditor({ product, country, onChange }) {
       const query = '?' + new URLSearchParams(workflowScope(product, country));
       const path = '/api/commerce/competitor-analysis' + query;
-      const [sources, setSources] = React.useState(() => [newCompetitor()]);
+      const [file, setFile] = React.useState(null);
       const [report, setReport] = React.useState(null);
       const [busy, setBusy] = React.useState(true);
       const [loadingFailed, setLoadingFailed] = React.useState(false);
@@ -536,10 +555,7 @@ window.__ModuleLoader__.load({
         const controller = new AbortController();
         lifetime.current = controller.signal;
         commerceRequest(path, null, controller.signal).then(({ report }) => {
-          if (controller.signal.aborted || !report) return;
-          setReport(report);
-          setSources(report.sources.map(source => ({ ...newCompetitor(), url: source.url, evidence: source.evidence,
-            price: source.price === null ? '' : String(source.price), quantity: source.quantity === null ? '' : String(source.quantity) })));
+          if (!controller.signal.aborted) setReport(report);
         }).catch(failure => {
           if (controller.signal.aborted) return;
           setLoadingFailed(true);
@@ -551,20 +567,27 @@ window.__ModuleLoader__.load({
       }, [path]);
       async function generate(event) {
         event.preventDefault();
-        const fields = sources.map(({ url, evidence, price, quantity }) => ({ url, evidence, price, quantity }));
+        if (!file || busy) return;
         const expectedVersion = report?.version ?? null;
-        const key = JSON.stringify([expectedVersion, fields]);
-        if (lastRequest.current?.key !== key) lastRequest.current = { key, id: crypto.randomUUID() };
+        if (lastRequest.current?.file !== file || lastRequest.current?.expectedVersion !== expectedVersion) {
+          lastRequest.current = { file, expectedVersion, id: crypto.randomUUID() };
+        }
         setBusy(true);
         setGenerating(true);
         setError('');
         setMessage('');
         const signal = lifetime.current;
         try {
-          const result = await commerceRequest(path, { sources: fields, expectedVersion, operationId: lastRequest.current.id }, signal);
+          if (!/\.xlsx$/iu.test(file.name) || file.size > 16 * 1024 * 1024) {
+            throw new Error('请选择 16 MB 以内的 .xlsx 竞品数据文件。');
+          }
+          const workbook = await fileAsBase64(file);
+          if (signal.aborted) return;
+          const result = await commerceRequest(path, { workbook, filename: file.name, expectedVersion,
+            operationId: lastRequest.current.id }, signal);
           if (signal.aborted) return;
           setReport(result.report);
-          setMessage('竞品分析已保存。');
+          setMessage('分析结果已保存，可下载 Excel 或进行人工检验。');
           onChange();
         } catch (failure) {
           if (!signal.aborted) setError(failure.message);
@@ -575,33 +598,22 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      function field(row, key, label, options) {
-        return h('label', { style: { display: 'grid', gap: 4 } }, label,
-          h(key === 'evidence' ? 'textarea' : 'input', { ...options, value: row[key], disabled: busy,
-            onChange: event => setSources(list => list.map(source =>
-              source.id === row.id ? { ...source, [key]: event.target.value } : source)) }));
-      }
-      return h('div', { style: { maxWidth: 760, display: 'grid', gap: 12 } },
-        h('form', { onSubmit: generate, style: { display: 'grid', gap: 10 } },
-          sources.map((row, index) => h('fieldset', { key: row.id, disabled: busy, style: { display: 'grid', gap: 8 } },
-            h('legend', null, '竞品 ' + (index + 1)),
-            field(row, 'url', 'Amazon 竞品链接', { type: 'url', required: true, maxLength: 1000 }),
-            field(row, 'evidence', '页面证据摘录', { required: true, maxLength: 2800, rows: 4 }),
-            field(row, 'price', '页面价格（可选）', { inputMode: 'decimal' }),
-            field(row, 'quantity', '包装数量（可选）', { inputMode: 'numeric' }),
-            sources.length > 1 && h('button', { type: 'button', className: 'amazon-action',
-              onClick: () => setSources(list => list.filter(source => source.id !== row.id)) }, '移除此行'))),
-          h('div', { style: { display: 'flex', gap: 8 } },
-            h('button', { type: 'button', className: 'amazon-action', disabled: busy || sources.length >= 8,
-              onClick: () => setSources(list => [...list, newCompetitor()]) }, '添加竞品'),
-            h('button', { type: 'submit', disabled: busy || loadingFailed, className: 'amazon-action amazon-action--primary',
-              'aria-busy': generating }, generating ? '正在生成竞品分析…' : '生成并保存竞品分析'))),
-        busy && h('p', { role: 'status' }, '正在处理竞品分析…'),
+      return h('div', { style: { display: 'grid', gap: 10 } },
+        h('form', { onSubmit: generate, className: 'amazon-flow-file' },
+          h('label', null, '竞品数据文件（.xlsx）', h('input', { type: 'file', accept: '.xlsx', required: true,
+            disabled: busy, onChange: event => setFile(event.target.files[0] ?? null) })),
+          h('button', { type: 'submit', disabled: busy || loadingFailed || !file, className: 'amazon-action amazon-action--primary',
+            'aria-busy': generating }, generating ? '正在分析 Excel…' : '按 Skill 生成结果 Excel')),
         error && h('p', { role: 'alert' }, error),
         message && h('p', { role: 'status' }, message),
-        report?.scope?.sku && h('p', null, '已载入历史子体报告。重新生成可保存为整款共用报告。'),
+        report?.workbook && h('div', { className: 'amazon-flow-file' },
+          h('span', null, report.workbook.filename + ' · ' + report.workbook.rows + ' 条竞品'),
+          h('a', { className: 'amazon-action', href: path + '&download=' + encodeURIComponent(report.version),
+            download: true }, '下载竞品分析结果.xlsx')),
+        report && !report.workbook && h('p', null, '已载入历史报告。上传 .xlsx 可生成新的 Excel 结果。'),
         recordedRules(report),
-        report && h(CompetitorReport, { report, country }));
+        report && h('details', { open: !report.workbook },
+          h('summary', null, '查看分析明细'), h(CompetitorReport, { report, country })));
     }
 
     function AdvertisingReport({ report }) {
@@ -784,48 +796,66 @@ window.__ModuleLoader__.load({
       advertising: ['广告架构', SavedReportEditor],
       images: ['图片规划', SavedReportEditor],
     };
-    const flowPhases = [
-      ['准备资料', ['keywords', 'competitors']],
-      ['审核文案', ['listing']],
-      ['制作投放素材', ['advertising', 'images']],
-    ];
+    const flowStages = ['keywords', 'competitors', 'listing', 'advertising', 'images'];
+    const flowInput = { keywords: '导入 .md', competitors: '上传 .xlsx', listing: '整款商品', advertising: '整款商品', images: '主副图与 A+' };
     const flowStatus = {
       ready: '待产出', review: '待人工检验', approved: '已通过', returned: '待修改',
       locked: '待解锁', stale: '需重新生成',
     };
     const flowCriteria = {
       keywords: '核对站点、关键词相关性和分类。',
-      competitors: '核对竞品链接、来源证据和结论。',
+      competitors: '核对原表行号、数据证据和分析结论。',
       listing: '核对已保存的标题、卖点、描述及 SKU 对应关系。',
       advertising: '核对词组、匹配方式、否定词和投放范围。',
       images: '核对所选 SKU 的卖点、画面表达、张数及合规要求。',
     };
     const flowCss = `
+      .amazon-chat-flow-host{flex:none;width:100%;min-width:0;z-index:1}
       .amazon-flow{--ink:#17332e;--line:#c6d8d1;--mint:#eaf5ef;--gold:#8a4f1f;--paper:#f8faf8;
-        color:var(--ink);margin:24px 0;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--paper)}
-      .amazon-flow-header,.amazon-review-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-      .amazon-flow-header h2{margin:0;font-size:20px;letter-spacing:-.03em}
+        color:var(--ink);margin:8px auto 0;padding:0 24px 10px;max-width:1340px;box-sizing:border-box}
+      .amazon-flow-header,.amazon-review-actions,.amazon-flow-file{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+      .amazon-flow-header{margin-bottom:10px;font-size:13px}
+      .amazon-flow-header h2{margin:0 auto 0 0;font-size:15px;font-weight:650}
       .amazon-flow-header select,.amazon-flow-editor select{margin-left:6px;color:inherit;background:#fff;border:1px solid var(--line);padding:6px;border-radius:5px}
-      .amazon-flow-phases{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;gap:10px;align-items:center;margin-top:16px}
-      .amazon-flow-phase{min-width:0;border-top:2px solid var(--line);align-self:stretch;padding-top:8px}
-      .amazon-flow-phase h3{margin:0 0 6px;font-size:13px}
-      .amazon-flow-arrow{color:#527769;font-size:19px}
-      .amazon-flow-node{display:flex;width:100%;margin:0 0 5px;min-height:44px;align-items:center;justify-content:space-between;
-        text-align:left;gap:6px;padding:7px 9px;color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:6px;font:inherit;cursor:pointer}
+      .amazon-flow-header select{max-width:min(340px,48vw)}
+      .amazon-flow-phases{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+      .amazon-flow-node{display:grid;min-width:0;min-height:78px;text-align:left;align-content:center;
+        gap:4px;padding:10px 12px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:9px;
+        font:inherit;cursor:pointer;transition:background-color 120ms ease,transform 120ms ease,box-shadow 120ms ease}
       .amazon-flow-node:hover,.amazon-flow-node[aria-expanded="true"]{border-color:#287554;background:var(--mint)}
+      .amazon-flow-node:active:not(:disabled){transform:translateY(2px);box-shadow:inset 0 2px 4px #20463740}
+      .amazon-flow-node:disabled{cursor:default}
       .amazon-flow-node:focus-visible{outline:2px solid #287554;outline-offset:2px}
       .amazon-flow-node small{white-space:nowrap;color:#52675f;font-size:11px}
+      .amazon-flow-node strong{font-size:14px}
+      .amazon-flow-node[data-status="locked"]{background:#f6f7f6;color:#56645f}
       .amazon-flow-node[data-status="approved"] small{color:#226344;font-weight:700}
       .amazon-flow-node[data-status="review"] small,.amazon-flow-node[data-status="returned"] small,
       .amazon-flow-node[data-status="stale"] small{color:var(--gold);font-weight:700}
-      .amazon-flow-editor{padding:14px 0 0;margin-top:12px;border-top:1px solid var(--line)}
-      .amazon-flow-editor>h3{margin:0 0 10px}
+      .amazon-flow-editor{padding:12px 14px;margin-top:9px;border:1px solid var(--line);border-radius:9px;background:#fff;
+        max-height:min(46vh,440px);overflow:auto;overscroll-behavior:contain}
+      .amazon-flow-editor>header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+      .amazon-flow-editor h3{margin:0;font-weight:650}
+      .amazon-flow-editor p{margin-block:5px 8px}
+      .amazon-flow-file{margin:8px 0}
+      .amazon-flow-file input{display:block;max-width:100%;margin-top:4px}
       .amazon-review{background:#fff;border-left:3px solid #287554;padding:12px;margin:14px 0;max-width:760px}
       .amazon-review p{margin:0 0 8px}
       .amazon-review textarea{display:block;margin:4px 0 10px;width:100%;box-sizing:border-box}
       .amazon-review-actions{justify-content:flex-start}
-      @media(max-width:780px){.amazon-flow-phases{grid-template-columns:1fr}.amazon-flow-arrow{display:none}}
+      @media(max-width:850px){.amazon-flow{padding-inline:12px}.amazon-flow-phases{gap:5px}.amazon-flow-node{padding:8px 6px}}
+      @media(max-width:600px){.amazon-flow-phases{grid-template-columns:repeat(5,minmax(96px,1fr));overflow:auto;padding-bottom:3px}}
+      @media(prefers-reduced-motion:reduce){.amazon-flow-node{transition:none}.amazon-flow-node:active:not(:disabled){transform:none}}
     `;
+    function workflowCards(stages, active, onSelect, disabled) {
+      return h('div', { className: 'amazon-flow-phases' }, flowStages.map(id => {
+        const status = stages?.[id]?.status;
+        return h('button', { key: id, type: 'button', className: 'amazon-flow-node', 'aria-expanded': active === id,
+          'data-status': status, disabled, onClick: () => onSelect(id) },
+        h('small', null, flowInput[id]), h('strong', null, productWorkflows[id][0]),
+        h('small', null, flowStatus[status] ?? (!onSelect ? '待选商品' : '读取中')));
+      }));
+    }
     function WorkflowReview({ stage, busy, onDecision }) {
       const [note, setNote] = React.useState(stage.note ?? '');
       return h('section', { className: 'amazon-review', 'aria-label': '人工检验' },
@@ -842,7 +872,7 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'amazon-action', disabled: busy || !note.trim(),
             onClick: () => onDecision('returned', note) }, '退回修改')));
     }
-    function ProductWorkflow({ product, skus }) {
+    function ProductWorkflow({ product, skus, picker }) {
       const countries = { UK: '英国', DE: '德国', FR: '法国', IT: '意大利', ES: '西班牙' };
       const defaultMarket = Object.keys(countries).find(site => product.market === site || product.market === countries[site]);
       const [country, setCountry] = React.useState(defaultMarket ?? 'UK');
@@ -900,25 +930,23 @@ window.__ModuleLoader__.load({
           setSaving(false);
         }
       }
-      return h('section', { className: 'amazon-flow', 'aria-label': '产品运营流程' },
-        h('style', null, flowCss),
+      function selectStage(id) {
+        setActive(value => value === id ? null : id);
+        setFeedback('');
+      }
+      return h(React.Fragment, null,
         h('div', { className: 'amazon-flow-header' },
           h('h2', null, '产品运营流程'),
+          picker,
           h('label', null, '站点', h('select', { value: country, disabled: saving,
             onChange: e => { setCountry(e.target.value); setActive(null); setFeedback(''); } },
           Object.entries(countries).map(([code, name]) => h('option', { value: code, key: code }, name + ' ' + code))))),
-        h('div', { className: 'amazon-flow-phases' }, flowPhases.flatMap(([name, ids], index) => [
-          ...(index ? [h('span', { key: 'arrow-' + index, className: 'amazon-flow-arrow', 'aria-hidden': true }, '→')] : []),
-          h('section', { className: 'amazon-flow-phase', key: name }, h('h3', null, name), ids.map(id =>
-            h('button', { key: id, type: 'button', className: 'amazon-flow-node', 'aria-expanded': active === id,
-              disabled: saving, 'data-status': stages?.[id]?.status,
-              onClick: () => { setActive(id); setFeedback(''); } },
-            productWorkflows[id][0], h('small', null, flowStatus[stages?.[id]?.status] ?? '读取中')))),
-        ])),
+        workflowCards(stages, active, selectStage, saving),
         failure && h('p', { role: 'alert' }, failure),
         feedback && h('p', { role: 'status' }, feedback),
         Editor && h('section', { id: 'amazon-product-workflow', className: 'amazon-flow-editor', 'aria-label': title },
-          h('h3', null, title),
+          h('header', null, h('h3', null, title),
+            h('button', { type: 'button', className: 'amazon-action', onClick: () => selectStage(active) }, '收起')),
           active !== 'keywords' && h(OperationGuide, { workflow: active }),
           active === 'images' && h('label', null, '图片 SKU', h('select', {
             value: sku.id, disabled: saving, onChange: e => { setSkuId(e.target.value); setFeedback(''); },
@@ -933,7 +961,86 @@ window.__ModuleLoader__.load({
             h(WorkflowReview, { key: active + stage.fingerprint + stage.status, stage, busy: saving, onDecision: decide })));
     }
 
-    function MigratedCatalog({ listing, offset, setOffset, onChat, initialProduct }) {
+    function catalogKey(product) {
+      return JSON.stringify([product.workspace_id, product.id]);
+    }
+
+    function ChatWorkflow({ currentProduct, subscribe, onSelect }) {
+      const marker = React.useRef(null);
+      const [host, setHost] = React.useState(null);
+      const [catalog, setCatalog] = React.useState(null);
+      const selected = React.useSyncExternalStore(subscribe, currentProduct);
+      const chosen = selected ? catalogKey(selected) : '';
+      const [detail, setDetail] = React.useState(null);
+      const [error, setError] = React.useState('');
+      const [nextOffset, setNextOffset] = React.useState(null);
+      const [offset, setOffset] = React.useState(0);
+      React.useLayoutEffect(() => {
+        const root = marker.current?.closest('[data-phase]');
+        if (!root) return;
+        const container = document.createElement('div');
+        container.className = 'amazon-chat-flow-host';
+        function mount() {
+          if (container.isConnected) return;
+          const chat = root.querySelector('[data-conversation-content]');
+          if (chat) chat.prepend(container);
+        }
+        mount();
+        const observer = new MutationObserver(mount);
+        observer.observe(root, { childList: true, subtree: true });
+        setHost(container);
+        return () => { observer.disconnect(); container.remove(); };
+      }, []);
+      React.useEffect(() => {
+        const controller = new AbortController();
+        fetch(catalogPath + '?offset=' + offset, { signal: controller.signal })
+          .then(response => {
+            if (response.status === 404) return null;
+            if (!response.ok) throw new Error('无法加载运营商品。');
+            return response.json();
+          })
+          .then(value => {
+            if (!value?.quantityEditing || controller.signal.aborted) return;
+            setNextOffset(value.nextOffset);
+            setCatalog(previous => [...(previous ?? []), ...value.products]);
+          })
+          .catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
+        return () => controller.abort();
+      }, [offset]);
+      React.useEffect(() => {
+        if (!chosen) return;
+        setError('');
+        const [workspace, product] = JSON.parse(chosen);
+        const controller = new AbortController();
+        commerceRequest(catalogPath + '?' + new URLSearchParams({ workspace, product }), null, controller.signal)
+          .then(value => { if (!controller.signal.aborted) setDetail(value); })
+          .catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
+        return () => controller.abort();
+      }, [chosen]);
+      const items = catalog ?? [];
+      const products = selected && !items.some(item => catalogKey(item) === chosen) ? [selected, ...items] : items;
+      const picker = h('label', null, '商品', h('select', { value: chosen, onChange: event => {
+        setError('');
+        setDetail(null);
+        onSelect(products.find(item => catalogKey(item) === event.target.value) ?? null);
+      } }, h('option', { value: '' }, '选择商品'),
+      products.map(product => h('option', { key: catalogKey(product), value: catalogKey(product) }, product.name))));
+      const current = detail && catalogKey(detail.product) === chosen ? detail : null;
+      const board = host && (catalog || error) && createPortal(
+        h('section', { className: 'amazon-flow', 'aria-label': '产品运营流程' },
+          h('style', null, actionCss + flowCss),
+          current?.skus.length ? h(ProductWorkflow, { key: chosen, product: current.product, skus: current.skus, picker }) :
+            h(React.Fragment, null,
+              h('div', { className: 'amazon-flow-header' }, h('h2', null, '产品运营流程'), picker),
+              workflowCards(null, null, null, true),
+              chosen && !error && h('p', { role: 'status' }, current ? '此商品没有可运营的 SKU。' : '正在读取商品…')),
+          nextOffset !== null && h('button', { type: 'button', className: 'amazon-action',
+            disabled: offset === nextOffset, onClick: () => setOffset(nextOffset) }, '加载更多商品'),
+          error && h('p', { role: 'alert' }, error)), host);
+      return h(React.Fragment, null, h('span', { ref: marker, hidden: true }), board);
+    }
+
+    function MigratedCatalog({ listing, offset, setOffset, onChat, onWorkflow, initialProduct }) {
       const [selected, setSelected] = React.useState(initialProduct ?? null);
       const [detail, setDetail] = React.useState(null);
       const [failure, setFailure] = React.useState('');
@@ -985,8 +1092,8 @@ window.__ModuleLoader__.load({
               onClick: () => setArchiveOpen(!archiveOpen) }, archiveOpen ? '关闭产品档案' : '查看产品档案'),
             archiveOpen && h(ArchivePanel, { key: detail.product.id, product: detail.product }),
             detail.product.description && h('p', { style: { whiteSpace: 'pre-wrap' } }, detail.product.description),
-            listing.quantityEditing && detail.skus.length > 0 && h(ProductWorkflow, { key: detail.product.id,
-              product: detail.product, skus: detail.skus }),
+            listing.quantityEditing && detail.skus.length > 0 && h('button', { type: 'button', className: 'amazon-action',
+              style: { marginLeft: 8 }, onClick: () => onWorkflow(detail.product) }, '在对话中运营'),
             h('h2', null, 'SKU'),
             catalogTable([['编码', text('code')], ['名称', text('name')],
               ['每包装数量', text('pack_quantity')], ['规格原文', text('attributes')],
@@ -1016,7 +1123,7 @@ window.__ModuleLoader__.load({
       }
       return h('div', { style: { padding: '12px 24px 28px', overflow: 'auto', minHeight: 0 } }, content);
     }
-    function DataPanel({ onBack, onChat, initialProduct }) {
+    function DataPanel({ onBack, onChat, onWorkflow, initialProduct }) {
       const [offset, setOffset] = React.useState(0);
       const [catalog, setCatalog] = React.useState(null);
       const [showDemo, setShowDemo] = React.useState(false);
@@ -1045,7 +1152,7 @@ window.__ModuleLoader__.load({
             showDemo ? '查看迁移产品' : '查看示例文案'),
           h('button', { type: 'button', onClick: onBack, className: 'amazon-action' }, '返回对话')),
         demo ? h('iframe', { title: '电商数据管理', src: '/commerce/data', sandbox: 'allow-scripts allow-forms allow-downloads', style: { border: 0, width: '100%', flex: '1 1 0', minHeight: 0 } })
-          : catalog?.enabled ? h(MigratedCatalog, { listing: catalog.listing, offset, setOffset, onChat, initialProduct })
+          : catalog?.enabled ? h(MigratedCatalog, { listing: catalog.listing, offset, setOffset, onChat, onWorkflow, initialProduct })
             : h('p', { role: catalog?.error ? 'alert' : 'status', style: { padding: '16px 24px' } },
               catalog?.error ?? '正在检查数据连接…'));
     }
@@ -1053,6 +1160,21 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'layout', 'sessions', 'workspaces', 'uiWorkspace', 'remote.commands'],
       apply(ctx) {
         let requestedProduct = null;
+        let workflowProduct = null;
+        const workflowListeners = new Set();
+        const currentProduct = () => workflowProduct;
+        function subscribe(listener) {
+          workflowListeners.add(listener);
+          return () => workflowListeners.delete(listener);
+        }
+        function selectWorkflowProduct(product) {
+          workflowProduct = product;
+          for (const listener of workflowListeners) listener();
+        }
+        function openWorkflow(product) {
+          selectWorkflowProduct(product);
+          ctx.layout.selectPanel(null);
+        }
         function openProduct(href) {
           const product = productFromQuery(href.slice(2));
           if (!product) return;
@@ -1119,6 +1241,10 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({ name: 'sidebar.brand.mark' }, Mark));
         ctx.slots.inject('sidebar.brand.name', () => ctx.slots.register({ name: 'sidebar.brand.name' }, Brand));
         ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({ name: 'conversation.hero.brand.mark' }, Mark));
+        ctx.slots.inject('conversation.header.leading', () => ctx.slots.register({
+          name: 'conversation.header.leading',
+          inject: () => ({ currentProduct, subscribe, onSelect: selectWorkflowProduct }),
+        }, ChatWorkflow));
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'amazon-quantity-scope', order: -10,
           inject: sessionId => ({ sessionId, onOpenProduct: openProduct }),
@@ -1126,7 +1252,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main', key: panelId, inject: () => ({
             onBack: () => { requestedProduct = null; ctx.layout.selectPanel(null); },
-            onChat: openQuantityChat, initialProduct: requestedProduct,
+            onChat: openQuantityChat, onWorkflow: openWorkflow, initialProduct: requestedProduct,
           }),
         }, DataPanel));
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
