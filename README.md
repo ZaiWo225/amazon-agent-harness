@@ -42,6 +42,8 @@ SKU 包装数量修改使用独立演练模式。打开「数据管理」，在�
 
 日常迭代可用 `./start-p0.ps1 -LocalCatalog` 固定连接同一个多商品开发库，新商品可在同一库中追加。 [共用商品库配置和新增流程](docs/DELIVERY.md#日常开发共用商品库)
 
+进入产品的「产品运营流程」选择站点。关键词与竞品人工检验通过后开放 Listing，已保存的 Listing 通过后开放广告架构和图片规划。 [流程和人工检验](docs/DELIVERY.md#产品运营流程与人工检验)
+
 接收方解压完整项目包后，在 Windows 安装 Node.js 24.9.0 或以上，再在解压目录打开 PowerShell。插件和固定 Skill 随包交付，解压位置任意，无需原版仓库或额外安装 Skill。上游及依赖版本见 `upstream.json` 和 `package-lock.json`。
 
 ```powershell

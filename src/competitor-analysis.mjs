@@ -104,14 +104,15 @@ function parseReport(raw, context, sources) {
   return { competitors, findings, gaps: data.gaps.map(value => text(value, 300, 502)) };
 }
 
-export function createCompetitorAnalysis(pool, complete, { rule } = {}) {
-  const readReport = async (db, scope, legacySkus = []) => {
+export async function readCompetitorReport(db, scope, legacySkus = []) {
     const { rows: [row] } = await db.query(`SELECT report FROM amazon_quantity.competitor_analysis
       WHERE workspace_id=$1 AND product_id=$2 AND country=$4
         AND (sku_id IS NOT DISTINCT FROM $3::text OR sku_id=ANY($5::text[]))
       ORDER BY (sku_id IS NULL) DESC, report->>'createdAt' DESC, sku_id LIMIT 1`, [...scopeKeys(scope), legacySkus]);
     return row?.report ?? null;
-  };
+}
+
+export function createCompetitorAnalysis(pool, complete, { rule } = {}) {
   function verifyVersion(report, { operationId, expectedVersion }, inputHash) {
     if (report?.version === operationId) {
       if (report.inputHash !== inputHash) fail('同一请求标识已用于另一份竞品证据。', 409);
@@ -125,7 +126,7 @@ export function createCompetitorAnalysis(pool, complete, { rule } = {}) {
     return transaction(pool, async db => {
       await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
       const target = await readListingTarget(db, scope);
-      return readReport(db, scope, target.skus?.map(sku => sku.id));
+      return readCompetitorReport(db, scope, target.skus?.map(sku => sku.id));
     });
   }
   return {
@@ -135,8 +136,8 @@ export function createCompetitorAnalysis(pool, complete, { rule } = {}) {
       return transaction(pool, async db => {
         await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
         await readListingTarget(db, scope);
-        const shared = await readReport(db, { ...scope, sku: null });
-        return shared ?? readReport(db, scope);
+        const shared = await readCompetitorReport(db, { ...scope, sku: null });
+        return shared ?? readCompetitorReport(db, scope);
       });
     },
     async generate(scope, body, signal) {
@@ -167,7 +168,7 @@ export function createCompetitorAnalysis(pool, complete, { rule } = {}) {
         keywordRevision: context.keywordRevision, sources, ...result };
       return transaction(pool, async db => {
         const target = await readListingTarget(db, scope, { lock: true });
-        const live = await readReport(db, scope, target.skus?.map(sku => sku.id));
+        const live = await readCompetitorReport(db, scope, target.skus?.map(sku => sku.id));
         if (verifyVersion(live, body, inputHash)) return live;
         signal?.throwIfAborted();
         await db.query(`INSERT INTO amazon_quantity.competitor_analysis (workspace_id,product_id,sku_id,country,report)

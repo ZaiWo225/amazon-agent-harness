@@ -179,7 +179,7 @@ window.__ModuleLoader__.load({
     }
     const recordedRules = value => value?.ruleSet && h('p', null, '本记录规则版本 ' + value.ruleSet.release);
     const keywordCategories = { unclassified: '未分类', core: '核心词', 'long-tail': '长尾词', competitor: '竞品词', negative: '否定词' };
-    function KeywordLibrary({ product, country, skus }) {
+    function KeywordLibrary({ product, country, skus, onChange }) {
       const [library, setLibrary] = React.useState(null);
       const [source, setSource] = React.useState('');
       const [terms, setTerms] = React.useState('');
@@ -218,6 +218,7 @@ window.__ModuleLoader__.load({
           const next = await request({ signal });
           if (signal.aborted) return;
           setLibrary(next);
+          onChange();
           retry.current = null;
           setMessage(edit.action === 'skill-classify' ? `已按规则 ${result.ruleSet.release} 处理 ${result.processed} 条词。` :
             edit.action === 'import' ? `新增 ${result.added} 条，跳过重复 ${result.duplicates} 条。` : '分类已保存。');
@@ -253,14 +254,6 @@ window.__ModuleLoader__.load({
               '词组否定' : row.classification.negativeMatch === 'exact' ? '精准否定' : '', row.classification.ruleSet.release]
               .filter(Boolean).join(' · ') : '—']], entries.slice(0, limit), 'key'),
           limit < entries.length && h('button', { type: 'button', className: 'amazon-action', onClick: () => setLimit(limit + 50) }, '查看更多')));
-    }
-    function KeywordPanel({ product, skus }) {
-      const countries = ['DE', 'ES', 'FR', 'IT', 'UK'];
-      const [country, setCountry] = React.useState(countries.includes(product.market) ? product.market : 'UK');
-      return h(React.Fragment, null,
-        h('label', null, '关键词站点 ', h('select', { value: country, onChange: e => setCountry(e.target.value) },
-          countries.map(code => h('option', { key: code, value: code }, code)))),
-        h(KeywordLibrary, { key: country, product, country, skus }));
     }
     function AttachmentDownload({ product, asset }) {
       const [busy, setBusy] = React.useState(false);
@@ -325,7 +318,7 @@ window.__ModuleLoader__.load({
       throw new Error(error?.error || '无法读取商品资料，请刷新登录后重试。');
     }
 
-    function ListingEditor({ product, skus, country }) {
+    function ListingEditor({ product, skus, country, allowed, onChange }) {
       const scope = workflowScope(product, country);
       const family = skus.length > 1;
       const query = '?' + new URLSearchParams(scope);
@@ -383,6 +376,7 @@ window.__ModuleLoader__.load({
             const draft = await commerceRequest('/api/commerce/listing-generate', { ...scope, unbranded }, signal);
             if (signal.aborted) return;
             setVersions({ ...versions, candidate: draft });
+            onChange();
             select(draft);
             setMessage(family ? '已生成父体与各子体的待审草稿。' : '已生成待审草稿。');
             const result = await commerceRequest(path, { action: 'preview', generationId: draft.generationId,
@@ -413,6 +407,7 @@ window.__ModuleLoader__.load({
               setVersions({ current: result, previous, candidate });
               select(result);
               setMessage('Listing 已保存。');
+              onChange();
             }
           }
         } catch (failure) {
@@ -446,7 +441,7 @@ window.__ModuleLoader__.load({
         family && h('p', { style: { margin: 0 } }, '这套文案包含父体及 ' + skus.length + ' 个子体。'),
         h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
           h('button', { type: 'button', className: 'amazon-action amazon-action--primary', 'aria-busy': generating,
-            onClick: () => perform('generate'), disabled: busy || !context || (missingBrand && !unbranded) || skus.length > 12 },
+            onClick: () => perform('generate'), disabled: !allowed || busy || !context || (missingBrand && !unbranded) || skus.length > 12 },
           generating ? '正在生成 Listing…' : family ? '生成整款 Listing' : '生成 Listing 草稿'),
           versions?.candidate && entry?.generationId !== versions.candidate.generationId &&
             action('打开待审草稿', () => select(versions.candidate)),
@@ -472,7 +467,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', gap: 8 } },
             action('预览 Listing', () => perform('preview')),
             action('下载 HTML', () => perform('download')),
-            !earlier && action('保存 Listing', () => perform('save')))),
+            !earlier && action('保存 Listing', () => perform('save'), !allowed))),
         (entry?.pending ?? context?.pending)?.length > 0 && h('details', { open: true },
           h('summary', null, '待确认项'),
           h('ul', null, (entry?.pending ?? context.pending).map(({ text }, index) => h('li', { key: index }, text)))),
@@ -525,7 +520,7 @@ window.__ModuleLoader__.load({
           h('ul', null, report.gaps.map((gap, index) => h('li', { key: index }, gap)))));
     }
 
-    function CompetitorEditor({ product, country }) {
+    function CompetitorEditor({ product, country, onChange }) {
       const query = '?' + new URLSearchParams(workflowScope(product, country));
       const path = '/api/commerce/competitor-analysis' + query;
       const [sources, setSources] = React.useState(() => [newCompetitor()]);
@@ -570,6 +565,7 @@ window.__ModuleLoader__.load({
           if (signal.aborted) return;
           setReport(result.report);
           setMessage('竞品分析已保存。');
+          onChange();
         } catch (failure) {
           if (!signal.aborted) setError(failure.message);
         } finally {
@@ -705,7 +701,7 @@ window.__ModuleLoader__.load({
         initial: 4, choices: Array.from({ length: 8 }, (_, index) => [index + 1, String(index + 1)]), View: ImagePlanReport,
       },
     };
-    function SavedReportEditor({ product, sku, country, workflow }) {
+    function SavedReportEditor({ product, sku, country, workflow, allowed, onChange }) {
       const config = reportTools[workflow];
       const path = '/api/commerce/' + config.path + '?' + new URLSearchParams(workflowScope(product, country, sku));
       const [report, setReport] = React.useState(null);
@@ -752,6 +748,7 @@ window.__ModuleLoader__.load({
           if (signal.aborted) return;
           setReport(result.report);
           setMessage(config.label + '已保存。');
+          onChange();
         } catch (failure) {
           if (!signal.aborted) setError(failure.message);
         } finally {
@@ -769,7 +766,7 @@ window.__ModuleLoader__.load({
           workflow === 'images' && h('label', null, 'A+ 图数量 ', h('select', { value: aplusCount, disabled: busy,
             onChange: event => setAplusCount(Number(event.target.value)) },
           [4, 5, 6, 7].map(value => h('option', { key: value, value }, String(value))))),
-          h('button', { type: 'button', className: 'amazon-action amazon-action--primary', disabled: busy || !ready,
+          h('button', { type: 'button', className: 'amazon-action amazon-action--primary', disabled: !allowed || busy || !ready,
             'aria-busy': generating, onClick: generate }, generating ? '正在生成' + config.label + '…' : '生成并保存' + config.label)),
         busy && h('p', { role: 'status' }, '正在处理' + config.label + '…'),
         error && h('p', { role: 'alert' }, error),
@@ -781,28 +778,159 @@ window.__ModuleLoader__.load({
     }
 
     const productWorkflows = {
+      keywords: ['关键词库', KeywordLibrary],
       listing: ['整款 Listing', ListingEditor],
       competitors: ['竞品分析', CompetitorEditor],
       advertising: ['广告架构', SavedReportEditor],
       images: ['图片规划', SavedReportEditor],
     };
-    function ProductWorkflowPanel({ product, skus, workflow }) {
-      const [country, setCountry] = React.useState('UK');
+    const flowPhases = [
+      ['准备资料', ['keywords', 'competitors']],
+      ['审核文案', ['listing']],
+      ['制作投放素材', ['advertising', 'images']],
+    ];
+    const flowStatus = {
+      ready: '待产出', review: '待人工检验', approved: '已通过', returned: '待修改',
+      locked: '待解锁', stale: '需重新生成',
+    };
+    const flowCriteria = {
+      keywords: '核对站点、关键词相关性和分类。',
+      competitors: '核对竞品链接、来源证据和结论。',
+      listing: '核对已保存的标题、卖点、描述及 SKU 对应关系。',
+      advertising: '核对词组、匹配方式、否定词和投放范围。',
+      images: '核对所选 SKU 的卖点、画面表达、张数及合规要求。',
+    };
+    const flowCss = `
+      .amazon-flow{--ink:#17332e;--line:#c6d8d1;--mint:#eaf5ef;--gold:#8a4f1f;--paper:#f8faf8;
+        color:var(--ink);margin:24px 0;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--paper)}
+      .amazon-flow-header,.amazon-review-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+      .amazon-flow-header h2{margin:0;font-size:20px;letter-spacing:-.03em}
+      .amazon-flow-header select,.amazon-flow-editor select{margin-left:6px;color:inherit;background:#fff;border:1px solid var(--line);padding:6px;border-radius:5px}
+      .amazon-flow-phases{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;gap:10px;align-items:center;margin-top:16px}
+      .amazon-flow-phase{min-width:0;border-top:2px solid var(--line);align-self:stretch;padding-top:8px}
+      .amazon-flow-phase h3{margin:0 0 6px;font-size:13px}
+      .amazon-flow-arrow{color:#527769;font-size:19px}
+      .amazon-flow-node{display:flex;width:100%;margin:0 0 5px;min-height:44px;align-items:center;justify-content:space-between;
+        text-align:left;gap:6px;padding:7px 9px;color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:6px;font:inherit;cursor:pointer}
+      .amazon-flow-node:hover,.amazon-flow-node[aria-expanded="true"]{border-color:#287554;background:var(--mint)}
+      .amazon-flow-node:focus-visible{outline:2px solid #287554;outline-offset:2px}
+      .amazon-flow-node small{white-space:nowrap;color:#52675f;font-size:11px}
+      .amazon-flow-node[data-status="approved"] small{color:#226344;font-weight:700}
+      .amazon-flow-node[data-status="review"] small,.amazon-flow-node[data-status="returned"] small,
+      .amazon-flow-node[data-status="stale"] small{color:var(--gold);font-weight:700}
+      .amazon-flow-editor{padding:14px 0 0;margin-top:12px;border-top:1px solid var(--line)}
+      .amazon-flow-editor>h3{margin:0 0 10px}
+      .amazon-review{background:#fff;border-left:3px solid #287554;padding:12px;margin:14px 0;max-width:760px}
+      .amazon-review p{margin:0 0 8px}
+      .amazon-review textarea{display:block;margin:4px 0 10px;width:100%;box-sizing:border-box}
+      .amazon-review-actions{justify-content:flex-start}
+      @media(max-width:780px){.amazon-flow-phases{grid-template-columns:1fr}.amazon-flow-arrow{display:none}}
+    `;
+    function WorkflowReview({ stage, busy, onDecision }) {
+      const [note, setNote] = React.useState(stage.note ?? '');
+      return h('section', { className: 'amazon-review', 'aria-label': '人工检验' },
+        h('p', null, h('strong', null, '人工检验'), ' · ', flowStatus[stage.status]),
+        h('p', null, flowCriteria[stage.id]),
+        stage.reviewedAt && h('p', null, '最近检验 ' + new Date(stage.reviewedAt).toLocaleString('zh-CN')),
+        h('label', null, '检验备注', h('textarea', {
+          value: note, maxLength: 1000, rows: 2, onChange: e => setNote(e.target.value),
+          placeholder: '退回时填写修改原因',
+        })),
+        h('div', { className: 'amazon-review-actions' },
+          h('button', { type: 'button', className: 'amazon-action amazon-action--primary', disabled: busy,
+            onClick: () => onDecision('approved', note) }, '检验通过'),
+          h('button', { type: 'button', className: 'amazon-action', disabled: busy || !note.trim(),
+            onClick: () => onDecision('returned', note) }, '退回修改')));
+    }
+    function ProductWorkflow({ product, skus }) {
+      const countries = { UK: '英国', DE: '德国', FR: '法国', IT: '意大利', ES: '西班牙' };
+      const defaultMarket = Object.keys(countries).find(site => product.market === site || product.market === countries[site]);
+      const [country, setCountry] = React.useState(defaultMarket ?? 'UK');
       const [skuId, setSkuId] = React.useState(skus[0].id);
-      const section = React.useRef(null);
-      React.useEffect(() => { section.current?.scrollIntoView({ block: 'nearest' }); }, []);
-      const [title, Editor] = productWorkflows[workflow];
-      const sku = workflow === 'images' ? skus.find(row => row.id === skuId) : undefined;
-      return h('section', { id: 'amazon-product-workflow', ref: section, 'aria-label': title,
-        style: { border: '1px solid #dbe6dd', borderRadius: 10, padding: 16, margin: '12px 0 20px', background: '#fcfdfb' } },
-        h('h2', { style: { marginTop: 0 } }, title),
-        h(OperationGuide, { workflow }),
-        h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', margin: '10px 0 14px' } },
-          h('label', null, '站点 ', h('select', { value: country, onChange: event => setCountry(event.target.value) },
-            ['UK', 'DE', 'FR', 'IT', 'ES'].map(site => h('option', { key: site, value: site }, site)))),
-          sku && h('label', null, '图片 SKU ', h('select', { value: sku.id, onChange: event => setSkuId(event.target.value) },
-            skus.map(row => h('option', { key: row.id, value: row.id }, row.code))))),
-        h(Editor, { key: country + (sku ? ':' + sku.id : ''), product, sku, skus, country, workflow }));
+      const [active, setActive] = React.useState(null);
+      const [result, setResult] = React.useState(null);
+      const [failure, setFailure] = React.useState('');
+      const [feedback, setFeedback] = React.useState('');
+      const [saving, setSaving] = React.useState(false);
+      const [reload, setReload] = React.useState(0);
+      const sku = skus.find(row => row.id === skuId) ?? skus[0];
+      const path = '/api/commerce/workflow-review?' + new URLSearchParams(workflowScope(product, country, sku));
+      const currentPath = React.useRef(null);
+      currentPath.current = path;
+      const refresh = () => setReload(value => value + 1);
+      React.useEffect(() => {
+        const controller = new AbortController();
+        setFailure('');
+        commerceRequest(path, null, controller.signal).then(data => {
+          if (!controller.signal.aborted) setResult({ path, data });
+        }).catch(error => {
+          if (!controller.signal.aborted) {
+            setFailure(error.message);
+            setResult(null);
+          }
+        });
+        window.addEventListener('focus', refresh);
+        return () => { controller.abort(); window.removeEventListener('focus', refresh); };
+      }, [path, reload]);
+      const stages = result?.path === path ? result.data.stages : null;
+      const stage = stages?.[active];
+      const [title, Editor] = productWorkflows[active] ?? [];
+      async function decide(decision, note) {
+        setSaving(true);
+        setFailure('');
+        setFeedback('');
+        try {
+          const data = await commerceRequest(path, { stage: active, fingerprint: stage.fingerprint, decision, note });
+          if (path !== currentPath.current) return;
+          setResult({ path, data });
+          refresh();
+          setFeedback(title + (decision === 'approved' ? '已通过检验。' : '已退回修改。'));
+          if (decision === 'approved') {
+            const following = active === 'listing' ? ['advertising', 'images'] :
+              ['keywords', 'competitors'].includes(active) ? ['listing', 'keywords', 'competitors'] : ['advertising', 'images'];
+            const next = following.find(id => id !== active && !['locked', 'approved'].includes(data.stages[id].status));
+            if (next) setActive(next);
+          }
+        } catch (error) {
+          if (path === currentPath.current) {
+            setFailure(error.message);
+            refresh();
+          }
+        } finally {
+          setSaving(false);
+        }
+      }
+      return h('section', { className: 'amazon-flow', 'aria-label': '产品运营流程' },
+        h('style', null, flowCss),
+        h('div', { className: 'amazon-flow-header' },
+          h('h2', null, '产品运营流程'),
+          h('label', null, '站点', h('select', { value: country, disabled: saving,
+            onChange: e => { setCountry(e.target.value); setActive(null); setFeedback(''); } },
+          Object.entries(countries).map(([code, name]) => h('option', { value: code, key: code }, name + ' ' + code))))),
+        h('div', { className: 'amazon-flow-phases' }, flowPhases.flatMap(([name, ids], index) => [
+          ...(index ? [h('span', { key: 'arrow-' + index, className: 'amazon-flow-arrow', 'aria-hidden': true }, '→')] : []),
+          h('section', { className: 'amazon-flow-phase', key: name }, h('h3', null, name), ids.map(id =>
+            h('button', { key: id, type: 'button', className: 'amazon-flow-node', 'aria-expanded': active === id,
+              disabled: saving, 'data-status': stages?.[id]?.status,
+              onClick: () => { setActive(id); setFeedback(''); } },
+            productWorkflows[id][0], h('small', null, flowStatus[stages?.[id]?.status] ?? '读取中')))),
+        ])),
+        failure && h('p', { role: 'alert' }, failure),
+        feedback && h('p', { role: 'status' }, feedback),
+        Editor && h('section', { id: 'amazon-product-workflow', className: 'amazon-flow-editor', 'aria-label': title },
+          h('h3', null, title),
+          active !== 'keywords' && h(OperationGuide, { workflow: active }),
+          active === 'images' && h('label', null, '图片 SKU', h('select', {
+            value: sku.id, disabled: saving, onChange: e => { setSkuId(e.target.value); setFeedback(''); },
+          }, skus.map(row => h('option', { key: row.id, value: row.id }, row.code)))),
+          stage?.status === 'locked' && h('p', null, '先通过 ' + stage.missing.join('、') + ' 检验，即可解锁。'),
+          stage?.status === 'stale' && h('p', null, '当前产物的上游版本已变化，请重新生成后检验。'),
+          h(Editor, { key: active + ':' + country + (active === 'images' ? ':' + sku.id : ''),
+            product, sku: active === 'images' ? sku : undefined, skus, country, workflow: active,
+            allowed: !!stage && stage.status !== 'locked', onChange: refresh }),
+          stage?.pendingDraft && h('p', null, '先保存当前 Listing 草稿，再进行检验。'),
+          stage && !stage.pendingDraft && ['review', 'approved', 'returned'].includes(stage.status) &&
+            h(WorkflowReview, { key: active + stage.fingerprint + stage.status, stage, busy: saving, onDecision: decide })));
     }
 
     function MigratedCatalog({ listing, offset, setOffset, onChat, initialProduct }) {
@@ -811,8 +939,6 @@ window.__ModuleLoader__.load({
       const [failure, setFailure] = React.useState('');
       const [editingSku, setEditingSku] = React.useState(null);
       const [archiveOpen, setArchiveOpen] = React.useState(false);
-      const [keywordsOpen, setKeywordsOpen] = React.useState(false);
-      const [workflow, setWorkflow] = React.useState(null);
       const [chatPending, setChatPending] = React.useState(false);
       const [chatError, setChatError] = React.useState('');
       React.useEffect(() => {
@@ -850,8 +976,6 @@ window.__ModuleLoader__.load({
             setFailure('');
             setEditingSku(null);
             setArchiveOpen(false);
-            setKeywordsOpen(false);
-            setWorkflow(null);
             setChatError('');
           } }, '返回产品列表'),
           h('h1', null, detail?.product.name ?? selected.name ?? '商品详情'),
@@ -860,19 +984,9 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'amazon-action', 'aria-expanded': archiveOpen,
               onClick: () => setArchiveOpen(!archiveOpen) }, archiveOpen ? '关闭产品档案' : '查看产品档案'),
             archiveOpen && h(ArchivePanel, { key: detail.product.id, product: detail.product }),
-            listing.quantityEditing && h('button', { type: 'button', className: 'amazon-action', 'aria-expanded': keywordsOpen,
-              onClick: () => setKeywordsOpen(!keywordsOpen) }, keywordsOpen ? '关闭关键词库' : '打开关键词库'),
-            keywordsOpen && h(KeywordPanel, { key: detail.product.id, product: detail.product, skus: detail.skus }),
             detail.product.description && h('p', { style: { whiteSpace: 'pre-wrap' } }, detail.product.description),
-            listing.quantityEditing && detail.skus.length > 0 && h('section', { 'aria-label': '产品运营' },
-              h('h2', null, '产品运营'),
-              h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                Object.entries(productWorkflows).map(([name, [label]]) => h('button', {
-                  key: name, type: 'button', className: 'amazon-action', 'aria-expanded': workflow === name,
-                  'aria-controls': workflow === name ? 'amazon-product-workflow' : undefined,
-                  onClick: () => setWorkflow(current => current === name ? null : name),
-                }, label))),
-              workflow && h(ProductWorkflowPanel, { key: workflow, product: detail.product, skus: detail.skus, workflow })),
+            listing.quantityEditing && detail.skus.length > 0 && h(ProductWorkflow, { key: detail.product.id,
+              product: detail.product, skus: detail.skus }),
             h('h2', null, 'SKU'),
             catalogTable([['编码', text('code')], ['名称', text('name')],
               ['每包装数量', text('pack_quantity')], ['规格原文', text('attributes')],

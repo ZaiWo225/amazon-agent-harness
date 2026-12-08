@@ -132,8 +132,8 @@ function mainImage(facts, rules) {
   };
 }
 
-export function createImagePlanning(pool, complete, { readCompetitors, readListing, rules, writingSkill }) {
-  const reports = skuWorkflowReports(pool, 'image-plan');
+export function createImagePlanning(pool, complete, { readCompetitors, readListing, rules, writingSkill, review }) {
+  const reports = skuWorkflowReports(pool, 'image-plan', { review, stage: 'images' });
   return {
     async read(scope) {
       return presentImagePlan(await reports.read(scope));

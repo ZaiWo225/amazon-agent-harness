@@ -18,6 +18,7 @@ import { createProductListingStore, productListingsHandler } from './product-lis
 import { createListingWritingSkill } from './listing-writing-skill.mjs';
 import { loadAmazonRules } from './amazon-rules.mjs';
 import { createKeywordClassifier } from './keyword-skill.mjs';
+import { createWorkflowReview, workflowReviewHandler } from './workflow-review.mjs';
 
 export const name = 'amazon-p0-synthetic';
 export const inject = ['tools', 'webServer', 'connection', 'commands', 'systemPrompt', 'llm', 'agentDefaultModel'];
@@ -33,7 +34,8 @@ export async function apply(ctx) {
     await registerCommerceUI(ctx, pool);
     registerQuantityCommand(ctx, pool);
     registerQuantityChat(ctx, pool);
-    const listings = createProductListingStore(pool);
+    const review = createWorkflowReview(pool);
+    const listings = createProductListingStore(pool, { review });
     const competitors = createCompetitorAnalysis(pool, harnessTextCompletion(ctx, { maxTokens: 10_000, direct: true }),
       { rule: byWorkflow.competitors });
     const writingSkill = await createListingWritingSkill(byWorkflow.listing, process.env.AMAZON_LISTING_SKILL_TERMS_FILE);
@@ -42,7 +44,12 @@ export async function apply(ctx) {
     });
     const classifier = createKeywordClassifier(pool,
       harnessTextCompletion(ctx, { maxTokens: 10_000, direct: true }), byWorkflow.keywords);
-    const generateListing = createListingGenerator(pool, complete, { readCompetitors: competitors.readForSku, writingSkill });
+    const readProductCompetitors = scope => competitors.read({ ...scope, sku: null });
+    const generateListing = createListingGenerator(pool, complete, { readCompetitors: readProductCompetitors, writingSkill });
+    ctx.effect(() => ctx.connection.fetch.register({
+      path: '/api/commerce/workflow-review', methods: ['GET', 'POST'], requestBody: 'buffered',
+      fetch: workflowReviewHandler(review),
+    }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/operation-guides', methods: ['GET'], requestBody: 'buffered',
       fetch: request => {
@@ -62,7 +69,7 @@ export async function apply(ctx) {
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/ad-architecture', methods: ['GET', 'POST'], requestBody: 'buffered',
       fetch: skuWorkflowHandler(createAdArchitecture(pool, harnessTextCompletion(ctx, { maxTokens: 10_000, direct: true }), {
-        readCompetitors: competitors.read, readListing: listings.read, rule: byWorkflow.advertising,
+        readCompetitors: readProductCompetitors, readListing: listings.read, rule: byWorkflow.advertising, review,
       }), '暂时无法读取或生成广告架构。'),
     }));
     const imageRules = { planning: documents.imagePlanning.text, prompt: documents.imagePrompt.text,
@@ -73,7 +80,7 @@ export async function apply(ctx) {
       fetch: skuWorkflowHandler(createImagePlanning(pool, harnessTextCompletion(ctx, {
         maxTokens: 16_000, maxOutputBytes: 48_000, timeoutMs: 120_000, direct: true,
       }), {
-        readCompetitors: competitors.readForSku, readListing: listings.readForSku, rules: imageRules, writingSkill,
+        readCompetitors: readProductCompetitors, readListing: listings.readForSku, rules: imageRules, writingSkill, review,
       }), '暂时无法读取或生成图片方案。'),
     }));
     ctx.effect(() => ctx.connection.fetch.register({
@@ -86,8 +93,11 @@ export async function apply(ctx) {
     }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/listing-generate', methods: ['POST'], requestBody: 'buffered',
-      fetch: listingGenerationHandler(async (scope, options) =>
-        listings.recordCandidate(await generateListing(scope, options), options.signal)),
+      fetch: listingGenerationHandler(async (scope, options) => {
+        const ticket = await review.begin(scope, 'listing');
+        const draft = await generateListing(scope, options);
+        return listings.recordCandidate({ ...draft, workflowPrerequisites: ticket.fingerprint }, options.signal, ticket.verify);
+      }),
     }));
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/commerce/product-listings', methods: ['GET', 'POST'], requestBody: 'buffered',

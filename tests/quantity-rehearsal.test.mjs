@@ -26,6 +26,7 @@ import { createCompetitorAnalysis, competitorAnalysisHandler } from '../src/comp
 import { createAdArchitecture } from '../src/ad-architecture.mjs';
 import { createImagePlanning } from '../src/image-planning.mjs';
 import { skuWorkflowHandler } from '../src/sku-workflow-reports.mjs';
+import { createWorkflowReview, workflowReviewHandler } from '../src/workflow-review.mjs';
 import { createQuantityFixture } from './fixtures/quantity-legacy.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
@@ -130,6 +131,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await checkListingFamily(pool);
       await checkPinnedKeywordClassification(pool);
       await checkSharedOperations(pool);
+      await checkWorkflowReview(pool);
       await checkLocalCatalogAppend(pool, root, bundle, stagingSchema);
       await checkPackGroup(pool);
     } finally {
@@ -456,6 +458,62 @@ async function checkSharedOperations(pool) {
       (SELECT count(*)::int FROM amazon_quantity.competitor_analysis WHERE sku_id IS NULL) AS competitors,
       (SELECT count(*)::int FROM amazon_quantity.sku_workflow_reports WHERE sku_id IS NULL) AS ads`);
   assert.deepEqual(rows[0], { listings: 1, competitors: 1, ads: 1 });
+}
+
+async function checkWorkflowReview(pool) {
+  const scope = { workspace: 'w2', product: 'p2', country: 'UK', sku: 's2' };
+  const review = createWorkflowReview(pool);
+  const handler = workflowReviewHandler(review);
+  const url = 'http://localhost/workflow?' + new URLSearchParams(scope);
+  const statuses = async target => (await review.read(target ?? scope)).stages;
+  const decide = (stage, fingerprint, decision = 'approved', note) =>
+    handler(new Request(url, { method: 'POST', body: JSON.stringify({ stage, fingerprint, decision, note }) }));
+
+  let stages = await statuses();
+  assert.equal(stages.keywords.status, 'review');
+  assert.equal(stages.competitors.status, 'review');
+  assert.equal(stages.listing.status, 'locked');
+  assert.equal(stages.images.status, 'locked');
+  assert.equal((await decide('listing', stages.listing.fingerprint)).status, 409);
+  await assert.rejects(review.begin(scope, 'images'), { status: 409 });
+  let modelCalls = 0;
+  const images = createImagePlanning(pool, async () => { modelCalls++; }, { review });
+  const previousImage = await images.read(scope);
+  await assert.rejects(images.generate(scope, { operationId: randomUUID(), expectedVersion: previousImage.version }), { status: 409 });
+  assert.equal(modelCalls, 0);
+
+  for (const stage of ['keywords', 'competitors']) {
+    assert.equal((await decide(stage, stages[stage].fingerprint)).status, 200);
+  }
+  stages = await statuses();
+  assert.equal(stages.listing.status, 'review');
+  assert.equal(stages.images.status, 'locked');
+  assert.equal((await decide('listing', stages.listing.fingerprint)).status, 200);
+  stages = await statuses();
+  assert.equal(stages.advertising.status, 'review');
+  assert.notEqual(stages.images.status, 'locked');
+  assert.equal((await statuses({ ...scope, country: 'DE' })).listing.status, 'locked');
+  await assert.rejects(statuses({ ...scope, workspace: 'w' }), { status: 404 });
+  await assert.rejects(statuses({ ...scope, sku: 's' }), { status: 404 });
+
+  const ticket = await review.begin(scope, 'images');
+  const previousListing = stages.listing.fingerprint;
+  const keywords = createKeywordLibrary(pool);
+  const before = await keywords.read(scope);
+  await keywords.save(scope, { action: 'import', revision: before.revision, operationId: randomUUID(),
+    source: 'Workflow version fixture', text: 'indoor metal pot stand' });
+  stages = await statuses();
+  assert.equal(stages.keywords.status, 'review');
+  assert.equal(stages.listing.status, 'locked');
+  await assert.rejects(ticket.verify(pool), { status: 409 });
+  assert.equal((await decide('keywords', stages.keywords.fingerprint)).status, 200);
+  stages = await statuses();
+  assert.equal(stages.listing.status, 'stale');
+  assert.equal(stages.images.status, 'locked');
+  assert.equal((await decide('listing', previousListing)).status, 409);
+  assert.equal((await decide('competitors', stages.competitors.fingerprint, 'returned')).status, 400);
+  assert.equal((await decide('competitors', stages.competitors.fingerprint, 'returned', '来源需要更新')).status, 200);
+  assert.equal((await statuses()).competitors.note, '来源需要更新');
 }
 
 async function checkLocalCatalogAppend(pool, root, seedBundle, stagingSchema) {

@@ -56,7 +56,7 @@ function renderDraft(document, source) {
   return renderListingHTML({ ...document, review });
 }
 
-async function versions(db, scope, target, lock = false) {
+export async function readListingVersions(db, scope, target, lock = false) {
   const { rows: [row] } = await db.query(`
     SELECT candidate, current_version, previous_version FROM amazon_quantity.product_listings
     ${scopeWhere} ${lock ? 'FOR UPDATE' : ''}`, keys(scope));
@@ -82,20 +82,21 @@ async function versions(db, scope, target, lock = false) {
   return legacy[0];
 }
 
-export function createProductListingStore(pool) {
+export function createProductListingStore(pool, { review } = {}) {
   return {
-    async recordCandidate(draft, signal) {
+    async recordCandidate(draft, signal, verify) {
       const candidate = { ...draft, generationId: randomUUID() };
       return transaction(pool, async db => {
         signal?.throwIfAborted();
         const target = await readListingTarget(db, candidate.scope, { lock: true });
+        await verify?.(db);
         if (candidate.scope.sku === null) {
           const codes = target.skus.map(sku => sku.code);
           if (!isDeepStrictEqual(codes, candidate.document.variants.map(variant => variant.sku))) {
             fail('生成期间有效 SKU 已变化，请重新生成。', 409);
           }
         }
-        const prior = candidate.scope.sku === null ? await versions(db, candidate.scope, target) : null;
+        const prior = candidate.scope.sku === null ? await readListingVersions(db, candidate.scope, target) : null;
         await db.query(`INSERT INTO amazon_quantity.product_listings
           (workspace_id,product_id,sku_id,country,candidate,current_version,previous_version)
           VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (workspace_id,product_id,sku_id,country)
@@ -109,7 +110,7 @@ export function createProductListingStore(pool) {
       return transaction(pool, async db => {
         await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
         const target = await readListingTarget(db, scope);
-        const row = await versions(db, scope, target);
+        const row = await readListingVersions(db, scope, target);
         return { candidate: row?.candidate ?? null, current: row?.current_version ?? null, previous: row?.previous_version ?? null };
       });
     },
@@ -119,10 +120,10 @@ export function createProductListingStore(pool) {
         const target = await readListingTarget(db, scope);
         const productScope = { ...scope, sku: null };
         const productTarget = await readListingTarget(db, productScope);
-        const shared = await versions(db, productScope, productTarget);
+        const shared = await readListingVersions(db, productScope, productTarget);
         const current = shared?.current_version;
         if (current?.document.variants.some(variant => variant.sku === target.sku_code)) return { current };
-        return { current: (await versions(db, scope, target))?.current_version ?? null };
+        return { current: (await readListingVersions(db, scope, target))?.current_version ?? null };
       });
     },
     async edit(scope, { action, generationId, variant, expectedVersion, saveId }, signal) {
@@ -133,12 +134,13 @@ export function createProductListingStore(pool) {
       }
       return transaction(pool, async db => {
         const target = await readListingTarget(db, scope, { lock: saving });
-        const row = await versions(db, scope, target, saving);
+        const row = await readListingVersions(db, scope, target, saving);
         const current = row?.current_version;
         const sources = [row?.candidate, current];
         if (!saving) sources.push(row?.previous_version);
         const source = sources.find(entry => entry?.generationId === generationId);
         if (!source) fail('该草稿已更新，请重新打开 Listing。', 409);
+        if (saving) await review?.checkListingSave(db, scope, source);
         const brand = source.evidence.facts.find(fact => fact.id === 'product.brand');
         const document = editDocument(source.document, variant, brand);
         if (!saving) return { html: renderDraft(document, source) };

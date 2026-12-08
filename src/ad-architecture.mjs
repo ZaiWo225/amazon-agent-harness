@@ -77,8 +77,8 @@ function campaignsFor(plan, scope, skuCode) {
   return campaigns;
 }
 
-export function createAdArchitecture(pool, complete, { readCompetitors, readListing, rule }) {
-  const reports = skuWorkflowReports(pool, 'sponsored-products', { productLevel: true });
+export function createAdArchitecture(pool, complete, { readCompetitors, readListing, rule, review }) {
+  const reports = skuWorkflowReports(pool, 'sponsored-products', { productLevel: true, review, stage: 'advertising' });
   return {
     read: reports.read,
     async generate(scope, request, signal) {
