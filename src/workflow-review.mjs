@@ -11,12 +11,14 @@ import { readSkuWorkflowReport } from './sku-workflow-reports.mjs';
 const nodes = [
   ['keywords', '关键词库', []],
   ['competitors', '竞品分析', []],
-  ['listing', '整款 Listing', ['keywords', 'competitors']],
-  ['advertising', '广告架构', ['listing']],
+  ['listing', '整款 Listing', ['keywords']],
+  ['advertising', '广告架构', ['keywords']],
   ['images', '图片规划', ['listing']],
 ];
 const digest = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
 const fail = (message, status = 409) => { throw new ListingContextError(message, status); };
+const ticketPrefix = 'inputs-v2:';
+const reviewFingerprint = (keys, sku, version, inputs) => version ? digest([keys, sku, version, inputs]) : null;
 
 export function createWorkflowReview(pool) {
   async function state(db, scope, { lock = false } = {}) {
@@ -37,41 +39,53 @@ export function createWorkflowReview(pool) {
     const { rows: reviews } = await db.query(
       `SELECT stage, sku_key, fingerprint, decision, note, reviewed_at FROM amazon_quantity.workflow_reviews
        WHERE workspace_id=$1 AND product_id=$2 AND country=$3 AND sku_key IN ('',$4)`, [...keys, skuKey]);
+    const keywordVersion = keywords.entries.some(entry => !['negative', 'competitor'].includes(entry.category)) ?
+      digest([keywords.revision, keywords.entries]) : null;
     const assetVersions = {
-      keywords: keywords.entries.some(entry => !['negative', 'competitor'].includes(entry.category)) ?
-        digest([keywords.revision, keywords.entries]) : null,
+      keywords: keywords.entries.some(entry => !['negative', 'competitor'].includes(entry.category) &&
+        !(entry.category === 'unclassified' && entry.classification)) ? keywordVersion : null,
       competitors: competitor?.version ?? null,
       listing: listing?.version ?? null,
       advertising: ads?.version ?? null,
       images: image?.version ?? null,
     };
     const productRevision = [archive.artifactId ?? null, archive.versions[0]?.version ?? null, target.skus];
-    const checkReferences = report => report.listingVersion === assetVersions.listing &&
-      String(report.keywordRevision) === String(keywords.revision) && report.competitorVersion === assetVersions.competitors;
+    const archiveChanged = snapshot => String(snapshot?.version ?? '') !== String(productRevision[1] ?? '') ||
+      (snapshot?.artifactId != null && snapshot.artifactId !== productRevision[0]);
+    const listingFactsChanged = listing && (archiveChanged(listing.evidence?.archive) ||
+      target.skus.some(sku => !listing.document?.variants?.some(variant => variant.sku === sku.code)) ||
+      listing.document?.variants?.length !== target.skus.length);
+    const available = { keywords: assetVersions.keywords, listing: listingFactsChanged ? null : assetVersions.listing };
     const outdated = {
       competitors: competitor?.workbook &&
-        (String(competitor.archive?.version ?? '') !== String(archive.versions[0]?.version ?? '') ||
+        (archiveChanged(competitor.archive) ||
           (competitor.skuCodes && !isDeepStrictEqual(competitor.skuCodes, target.skus.map(sku => sku.code)))),
-      listing: listing && (String(listing.evidence?.keywordRevision) !== String(keywords.revision) ||
-        String(listing.evidence?.archive?.version ?? '') !== String(archive.versions[0]?.version ?? '') ||
-        target.skus.some(sku => !listing.document?.variants?.some(variant => variant.sku === sku.code)) ||
-        listing.document?.variants?.length !== target.skus.length ||
-        listing.evidence?.competitorReferences?.some(ref => ref.version !== assetVersions.competitors) ||
-        listing.familyEvidence?.siblings?.some(child =>
-          child.evidence?.competitorReferences?.some(ref => ref.version !== assetVersions.competitors))),
-      advertising: ads && !checkReferences(ads),
-      images: image && !checkReferences(image),
+      listing: listing && (listingFactsChanged || String(listing.evidence?.keywordRevision) !== String(keywords.revision)),
+      advertising: ads && (archiveChanged(ads.archive) || String(ads.keywordRevision) !== String(keywords.revision)),
+      images: image && (archiveChanged(image.archive) || image.listingVersion !== assetVersions.listing),
     };
     const saved = { listing, advertising: ads, images: image };
+    // Preexisting reviews stay attached to the same saved version. Existing drafts still use their original input check.
+    const legacyListingInputs = digest(['listing', [
+      reviewFingerprint(keys, '', keywordVersion, digest(['keywords', []])),
+      reviewFingerprint(keys, '', assetVersions.competitors, digest(['competitors', []])),
+    ], ...productRevision]);
+    const legacyListingReview = reviewFingerprint(keys, '', assetVersions.listing, legacyListingInputs);
     const stages = {};
     for (const [id, title, dependencies] of nodes) {
-      const missing = dependencies.filter(key => stages[key].status !== 'approved').map(key => stages[key].title);
-      const prerequisites = digest([id, dependencies.map(key => stages[key].fingerprint), ...(dependencies.length ? productRevision : [])]);
+      const missing = dependencies.filter(key => !available[key]).map(key => stages[key].title);
+      const prerequisites = dependencies.length ? ticketPrefix + digest([id, dependencies.map(key => available[key]), ...productRevision]) :
+        digest([id, []]);
       const version = assetVersions[id];
       const stageSku = id === 'images' ? skuKey : '';
-      const fingerprint = version ? digest([keys, stageSku, version, prerequisites]) : null;
-      const stamp = reviews.find(row => row.stage === id && row.sku_key === stageSku && row.fingerprint === fingerprint);
-      const obsolete = version && (outdated[id] || (saved[id]?.workflowPrerequisites && saved[id].workflowPrerequisites !== prerequisites));
+      const fingerprint = reviewFingerprint(keys, stageSku, version, prerequisites);
+      const stored = saved[id]?.workflowPrerequisites;
+      const latestInputs = stored?.startsWith(ticketPrefix);
+      const oldInputs = stored ?? (id === 'listing' ? legacyListingInputs : digest([id, [legacyListingReview], ...productRevision]));
+      const priorFingerprint = saved[id] && !latestInputs ? reviewFingerprint(keys, stageSku, version, oldInputs) : null;
+      const stageReviews = reviews.filter(row => row.stage === id && row.sku_key === stageSku);
+      const stamp = stageReviews.find(row => row.fingerprint === fingerprint) ?? stageReviews.find(row => row.fingerprint === priorFingerprint);
+      const obsolete = version && (outdated[id] || (latestInputs && stored !== prerequisites));
       let status = 'ready';
       if (missing.length || (id === 'images' && !imageSku)) status = 'locked';
       else if (obsolete) status = 'stale';
@@ -81,18 +95,19 @@ export function createWorkflowReview(pool) {
         pendingDraft: id === 'listing' && !!listingVersions?.candidate,
         ...(stamp && !obsolete && { note: stamp.note, reviewedAt: stamp.reviewed_at }) };
     }
-    return { stages };
+    return { stages, legacyListingInputs };
   }
 
   async function read(scope) {
     return transaction(pool, async db => {
       await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-      return state(db, scope);
+      const { stages } = await state(db, scope);
+      return { stages };
     });
   }
   function requireOpen(stage) {
     if (!stage || stage.status === 'locked') {
-      fail(stage?.missing.length ? '请先完成人工检验：' + stage.missing.join('、') : '请先选择图片 SKU。');
+      fail(stage?.missing.length ? '请先准备可用的' + stage.missing.join('、') + '。' : '请先选择图片 SKU。');
     }
     return stage;
   }
@@ -119,7 +134,8 @@ export function createWorkflowReview(pool) {
           WHERE (workflow_reviews.decision,workflow_reviews.note) IS DISTINCT FROM (excluded.decision,excluded.note)`,
         [scope.workspace, scope.product, scope.country, stage, stage === 'images' ? scope.sku : '', fingerprint, decision, note]);
         signal?.throwIfAborted();
-        return state(db, scope);
+        const { stages: updated } = await state(db, scope);
+        return { stages: updated };
       });
     },
     async begin(scope, id) {
@@ -135,9 +151,11 @@ export function createWorkflowReview(pool) {
       };
     },
     async checkListingSave(db, scope, draft) {
-      const { stages } = await state(db, { ...scope, sku: null });
+      const { stages, legacyListingInputs } = await state(db, { ...scope, sku: null });
       const item = requireOpen(stages.listing);
-      if (draft.workflowPrerequisites && draft.workflowPrerequisites !== item.prerequisites) fail('上游版本已变化，请重新生成 Listing。');
+      if (draft.workflowPrerequisites && ![item.prerequisites, legacyListingInputs].includes(draft.workflowPrerequisites)) {
+        fail('上游版本已变化，请重新生成 Listing。');
+      }
     },
   };
 }

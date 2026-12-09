@@ -32,6 +32,7 @@ test('native panel pairs navigation and opens a workspace chat only after the ta
     layout: { selectPanel: id => { selected = id; }, beginNavigation: () => signal }, effect: () => {},
     get: name => ({
       sessions: {
+        list: { getSnapshot: () => ({ byId: {} }) },
         scope: sessionId => sessionId === 'editing-session' ? scope : undefined,
         create: ({ workspaceId }) => { navigation.push(workspaceId); return 'created-session'; },
       },
@@ -66,12 +67,17 @@ test('native panel pairs navigation and opens a workspace chat only after the ta
   const workflow = registrations.find(x => x.entry.name === 'conversation.header.leading');
   const workflowProps = workflow.entry.inject();
   const workflowSelections = [];
-  const unsubscribe = workflowProps.subscribe(() => workflowSelections.push(workflowProps.currentProduct().id));
+  const unsubscribe = workflowProps.subscribe(() => workflowSelections.push(workflowProps.getChats()['editing-session'].product.id));
+  workflowProps.onSession('editing-session');
   props.onWorkflow({ workspace_id: 'project', id: 'product' });
   assert.equal(selected, null);
-  assert.equal(workflowProps.currentProduct().id, 'product');
+  assert.equal(workflowProps.getChats()['editing-session'].product.id, 'product');
   assert.deepEqual(workflowSelections, ['product']);
   unsubscribe();
+  await workflowProps.onTask('editing-session', { workspace_id: 'project', id: 'product' }, 'FR', 'keywords');
+  workflowProps.onSession('fresh-session');
+  assert.equal(workflowProps.getChats()['fresh-session'], undefined);
+  assert.equal(workflowProps.getChats()['editing-session'].task.stage, 'keywords');
   onCommand('editing-session', 'other-command', { kind: 'success', text: 'unrelated' });
   onCommand('inactive-session', 'pack-quantity', { kind: 'success', text: 'other session' });
   onCommand('editing-session', 'pack-quantity', { kind: 'success', text: 'saved' });
@@ -121,8 +127,11 @@ test('workflow exposes five sites and keeps historical Listing review separate f
   const product = { workspace_id: 'project', id: 'product', name: 'Fixture' };
   const sku = { id: 'child', code: 'FIXTURE' };
   const workflow = registrations.find(item => item.entry.name === 'conversation.header.leading');
-  states = [{}, [product], { product, skus: [sku] }, '', null, 0];
-  const chat = workflow.component({ currentProduct: () => product, subscribe: () => {}, onSelect: () => {} });
+  states = [{ board: {}, editor: {}, sidebar: {} }, [product], { product, skus: [sku] }, '', null, 0, 'test', 'hero'];
+  const source = snapshot => ({ getSnapshot: () => snapshot, subscribe: () => {} });
+  const chat = workflow.component({ getChats: () => ({ test: { product, task: { country: 'FR', stage: 'listing' } } }),
+    subscribe: () => {}, onSelect: () => {}, sessionList: source({ byId: { test: {} } }),
+    workspaceList: source({ archivedSessionIds: [] }) });
   const children = function* renderNodes(node) {
     if (Array.isArray(node)) {
       for (const child of node) yield* renderNodes(child);
@@ -138,10 +147,10 @@ test('workflow exposes five sites and keeps historical Listing review separate f
   const versions = { current: { version: 'current' }, previous: { version: 'previous' } };
   const render = (view, versionSite) => {
     states = [
-      'FR', 'child', 'listing', true,
+      'FR', 'child', 'listing',
       { path: '/api/commerce/workflow-review?' + scope + '&sku=child', data: { stages: { listing: stage } } },
       { path: '/api/commerce/product-listings?' + scope.replace('FR', versionSite), data: versions },
-      { kind: view, sequence: 1 }, view, [], '', '', false, 0,
+      { kind: view, sequence: 1 }, view, '', '', false, 0,
     ];
     return [...children(productWorkflow.type(productWorkflow.props))];
   };

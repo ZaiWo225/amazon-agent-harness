@@ -475,31 +475,33 @@ async function checkWorkflowReview(pool) {
   let stages = await statuses();
   assert.equal(stages.keywords.status, 'review');
   assert.equal(stages.competitors.status, 'review');
-  assert.equal(stages.listing.status, 'locked');
-  assert.equal(stages.images.status, 'locked');
-  assert.equal((await decide('listing', stages.listing.fingerprint)).status, 409);
-  await assert.rejects(review.begin(scope, 'images'), { status: 409 });
+  assert.equal(stages.listing.status, 'review');
+  assert.equal(stages.advertising.status, 'review');
+  assert.notEqual(stages.images.status, 'locked');
+  const empty = { ...scope, country: 'IT' };
+  const initial = await statuses(empty);
+  assert.deepEqual(initial.listing.missing, ['关键词库']);
+  assert.deepEqual(initial.advertising.missing, ['关键词库']);
+  assert.deepEqual(initial.images.missing, ['整款 Listing']);
+  assert.equal(initial.competitors.status, 'ready');
+  await assert.rejects(review.begin(empty, 'images'), { status: 409 });
   let modelCalls = 0;
   const images = createImagePlanning(pool, async () => { modelCalls++; }, { review });
-  const previousImage = await images.read(scope);
-  await assert.rejects(images.generate(scope, { operationId: randomUUID(), expectedVersion: previousImage.version }), { status: 409 });
+  await assert.rejects(images.generate(empty, { operationId: randomUUID(), expectedVersion: null }), { status: 409 });
   assert.equal(modelCalls, 0);
 
-  for (const stage of ['keywords', 'competitors']) {
-    assert.equal((await decide(stage, stages[stage].fingerprint)).status, 200);
-  }
-  stages = await statuses();
-  assert.equal(stages.listing.status, 'review');
-  assert.equal(stages.images.status, 'locked');
   assert.equal((await decide('listing', stages.listing.fingerprint)).status, 200);
   stages = await statuses();
   assert.equal(stages.advertising.status, 'review');
   assert.notEqual(stages.images.status, 'locked');
-  assert.equal((await statuses({ ...scope, country: 'DE' })).listing.status, 'locked');
+  assert.equal(stages.competitors.status, 'review');
+  assert.equal((await statuses(empty)).listing.status, 'locked');
   await assert.rejects(statuses({ ...scope, workspace: 'w' }), { status: 404 });
   await assert.rejects(statuses({ ...scope, sku: 's' }), { status: 404 });
 
   const ticket = await review.begin(scope, 'images');
+  const adTicket = await review.begin(scope, 'advertising');
+  const listingTicket = await review.begin(scope, 'listing');
   const previousListing = stages.listing.fingerprint;
   const keywords = createKeywordLibrary(pool);
   const before = await keywords.read(scope);
@@ -507,16 +509,19 @@ async function checkWorkflowReview(pool) {
     source: 'Workflow version fixture', text: 'indoor metal pot stand' });
   stages = await statuses();
   assert.equal(stages.keywords.status, 'review');
-  assert.equal(stages.listing.status, 'locked');
-  await assert.rejects(ticket.verify(pool), { status: 409 });
-  assert.equal((await decide('keywords', stages.keywords.fingerprint)).status, 200);
-  stages = await statuses();
   assert.equal(stages.listing.status, 'stale');
-  assert.equal(stages.images.status, 'locked');
+  assert.equal(stages.advertising.status, 'stale');
+  assert.notEqual(stages.images.status, 'locked');
+  await ticket.verify(pool);
+  await assert.rejects(adTicket.verify(pool), { status: 409 });
+  await assert.rejects(listingTicket.verify(pool), { status: 409 });
   assert.equal((await decide('listing', previousListing)).status, 409);
   assert.equal((await decide('competitors', stages.competitors.fingerprint, 'returned')).status, 400);
   assert.equal((await decide('competitors', stages.competitors.fingerprint, 'returned', '来源需要更新')).status, 200);
-  assert.equal((await statuses()).competitors.note, '来源需要更新');
+  stages = await statuses();
+  assert.equal(stages.competitors.note, '来源需要更新');
+  assert.equal(stages.listing.status, 'stale');
+  assert.equal(stages.advertising.status, 'stale');
 }
 
 async function checkLocalCatalogAppend(pool, root, seedBundle, stagingSchema) {
