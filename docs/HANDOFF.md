@@ -50,8 +50,14 @@ node --test $testFiles.FullName
 
 交接时由接手人从私有渠道取得数据库备份、原始导出包和附件、所需会话备份及访问配置。Git 记录代码和文档。备份、真实商品数据、认证链接、密钥和日志保存在私有环境。 [备份边界与恢复](DELIVERY.md#5-数据保管和恢复)
 
+交付程序时，在仓库根目录执行 `git archive --format=zip -o amazon-agent-harness.zip HEAD`，打包已提交的项目文件及固定 Skill。
+
+词库需要补充时，可设置 `AMAZON_LISTING_SKILL_TERMS_FILE` 指向本地 JSON。文件含目标 `workspace`、`product`、`country` 及已核对的 `entries: [{word, zh}]`，也可记录 `unverifiedClaims` 字符串数组供生成时排除待核实声明。规则仅应用于匹配的商品和站点。原词库中的词优先，库外词标为补充词。
+
 ## 5. 运营复验
 
 在同一个演练商品和站点录入竞品摘录、导入并分类关键词。从同一 SKU 生成并保存 Listing，再生成广告架构及主图、副图和 A+ 的逐图规划。根据 [运营演练验收](DELIVERY.md#同一商品与站点的运营演练) 核对来源、保存版本和站点隔离。
 
 正式环境的权限、备份恢复与数据切换另行验收。
+
+2026-11-12 的基础演练、当时的限制和证据索引见 [P0 早期验收记录](https://github.com/ZaiWo225/amazon-agent-harness/blob/792ecaed46481a11be7d11873329fbf7fac11300/README.md#p0-早期验收记录)。
