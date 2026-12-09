@@ -39,7 +39,7 @@ export function createMigratedCatalog(pool, schemaName, { attachments = false } 
         SELECT p.id, p.workspace_id, p.name, p.brand, p.market, w.name AS workspace_name
         ${activeProduct} ORDER BY p.legacy_row_order LIMIT 51 OFFSET $1`, [offset]);
       return { products: rows.slice(0, 50), nextOffset: rows.length > 50 ? offset + 50 : null,
-        quantityEditing: schemaName === quantitySchema };
+        quantityEditing: schemaName === quantitySchema, ...(schemaName === quantitySchema && { catalogIntake: true }) };
     },
     async detail(workspaceId, productId) {
       const { rows: [product] } = await pool.query(`

@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { DatabaseSync } from 'node:sqlite';
-import { exportLegacy, importLegacy } from '../scripts/legacy-data.mjs';
+import { importLegacy } from '../scripts/legacy-data.mjs';
 import { appendLocalProductBundle } from '../scripts/append-local-product-bundle.mjs';
 import { archiveHandler, createMigratedCatalog } from '../src/migrated-catalog.mjs';
 import { openPostgres } from '../src/postgres-products.mjs';
@@ -29,7 +28,8 @@ import { createAdArchitecture } from '../src/ad-architecture.mjs';
 import { createImagePlanning } from '../src/image-planning.mjs';
 import { skuWorkflowHandler } from '../src/sku-workflow-reports.mjs';
 import { createWorkflowReview, workflowReviewHandler } from '../src/workflow-review.mjs';
-import { createQuantityFixture } from './fixtures/quantity-legacy.mjs';
+import { createCatalogIntake } from '../src/catalog-intake.mjs';
+import { createNewProductBundle, createQuantityFixture, zipProductBundle } from './fixtures/quantity-legacy.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
 const dbUrl = process.env.AMAZON_P1_TEST_DATABASE_URL;
@@ -137,6 +137,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await checkWorkflowFiles(pool);
       await checkLocalCatalogAppend(pool, root, bundle, stagingSchema);
       await checkPackGroup(pool);
+      await checkCatalogIntake(pool, root, stagingSchema);
     } finally {
       if (pool) await pool.end();
       try {
@@ -528,37 +529,12 @@ async function checkLocalCatalogAppend(pool, root, seedBundle, stagingSchema) {
   const into = join(root, 'shared-catalog');
   await mkdir(into);
   await cp(seedBundle, join(into, 'bundle'), { recursive: true });
-  const now = '2026-12-03';
-  const makeBundle = async (name, productName) => {
-    const source = join(root, name);
-    await mkdir(join(source, 'files'), { recursive: true });
-    const incoming = new DatabaseSync(join(source, 'app.sqlite3'));
-    try {
-      for (const filename of ['schema.sql', 'migration_2.sql', 'migration_3.sql', 'migration_4.sql', 'migration_5.sql']) {
-        incoming.exec(await readFile(join(legacyApp, filename), 'utf8'));
-      }
-      incoming.prepare('INSERT INTO workspaces VALUES (?,?,?,?)').run('append-w', 'Additional', 'active', now);
-      incoming.prepare('INSERT INTO products (id,workspace_id,name) VALUES (?,?,?)').run('append-p', 'append-w', productName);
-      incoming.exec("INSERT INTO skus (id,product_id,code,name) VALUES ('append-s','append-p','EXTRA','Extra SKU')");
-      const bytes = Buffer.from('New catalog source');
-      const digest = createHash('sha256').update(bytes).digest('hex');
-      await writeFile(join(source, 'files', 'append.txt'), bytes);
-      incoming.prepare('INSERT INTO assets VALUES (?,?,?,?,?,?,?,?)')
-        .run('append-a', 'append-w', 'append.txt', 'text/plain', bytes.length, digest, 'append.txt', now);
-      incoming.exec('PRAGMA user_version=5');
-    } finally {
-      incoming.close();
-    }
-    const bundle = join(root, name + '-bundle');
-    await exportLegacy(source, bundle);
-    return bundle;
-  };
   const before = await createProductListingStore(pool).read({ workspace: 'w2', product: 'p2', sku: null, country: 'UK' });
-  const incoming = await makeBundle('incoming-catalog', 'Additional product');
+  const incoming = await createNewProductBundle(root, legacyApp, { dir: 'incoming-catalog', name: 'Additional product' });
   const results = await Promise.all([appendLocalProductBundle(pool, into, incoming, stagingSchema),
     appendLocalProductBundle(pool, into, incoming, stagingSchema)]);
   assert.deepEqual(results.map(result => result.replay).sort(), [false, true]);
-  const conflicting = await makeBundle('conflicting-catalog', 'Conflicting replacement');
+  const conflicting = await createNewProductBundle(root, legacyApp, { dir: 'conflicting-catalog', name: 'Conflicting replacement' });
   await assert.rejects(appendLocalProductBundle(pool, into, conflicting, stagingSchema), { code: '23505' });
   await initializeQuantityRehearsal(pool, stagingSchema);
   const catalog = createMigratedCatalog(pool, quantitySchema);
@@ -568,6 +544,57 @@ async function checkLocalCatalogAppend(pool, root, seedBundle, stagingSchema) {
   const download = await openMigratedAttachments(join(into, 'bundle'), manifest.sqlite.sha256);
   const asset = await catalog.attachment('append-w', 'append-p', 'append-a');
   assert.equal(await (await download(asset)).text(), 'New catalog source');
+}
+
+async function checkCatalogIntake(pool, root, seedSchema) {
+  const catalog = createMigratedCatalog(pool, quantitySchema);
+  const catalogBundle = join(root, 'shared-catalog', 'bundle');
+  const intake = createCatalogIntake(pool, { catalogBundle, seedSchema });
+  const session = 'session-a1';
+  const original = await catalog.detail('w2', 'p2');
+  const count = async () => (await pool.query('SELECT count(*)::int AS n FROM amazon_quantity.products')).rows[0].n;
+  const before = await count();
+  const manual = { name: 'Chat manual product', market: 'FR', skus: [
+    { code: 'CHAT-2', size: 'Small', packQuantity: '2' }, { code: 'CHAT-UNKNOWN' },
+  ] };
+  await assert.rejects(intake.manual(session, { ...manual, skus: [{ code: 'BAD', packQuantity: '3.5' }] }), { status: 400 });
+  const pending = await intake.manual(session, manual);
+  assert.equal(pending.preview.skus[1].packQuantity, null);
+  assert.equal(await count(), before);
+  await assert.rejects(intake.manual('session-b2', manual, pending.approval), { status: 409 });
+  await assert.rejects(intake.manual(session, { ...manual, name: 'Different product' }, pending.approval), { status: 409 });
+  const results = await Promise.all([intake.manual(session, manual, pending.approval), intake.manual(session, manual, pending.approval)]);
+  const [saved] = results[0].products;
+  assert.deepEqual(results.map(item => item.replay).sort(), [false, true]);
+  assert.deepEqual(results[1].products, results[0].products);
+  assert.equal(await count(), before + 1);
+  const detail = await catalog.detail(saved.workspace_id, saved.id);
+  assert.deepEqual(detail.skus.map(sku => [sku.code, sku.pack_quantity]), [['CHAT-2', '2'], ['CHAT-UNKNOWN', null]]);
+  assert.deepEqual((await catalog.archive(saved.workspace_id, saved.id)).versions.map(version => version.version), ['1']);
+  const restarted = createCatalogIntake(pool, { catalogBundle, seedSchema });
+  assert.equal((await restarted.manual(session, manual, pending.approval)).replay, true);
+  const abandoned = await intake.manual(session, manual);
+  await assert.rejects(restarted.manual(session, manual, abandoned.approval), { status: 409 });
+
+  const incoming = await createNewProductBundle(root, legacyApp, { dir: 'chat-incoming', name: 'Chat bundle product', prefix: 'chat-bundle' });
+  const bytes = await zipProductBundle(incoming);
+  const upload = await intake.bundle(session, bytes);
+  assert.equal(upload.preview.attachments, 1);
+  assert.deepEqual(upload.preview.products[0].skuCodes, ['EXTRA']);
+  assert.equal(await count(), before + 1);
+  const unrelated = await createNewProductBundle(root, legacyApp, {
+    dir: 'outside-chat', name: 'Outside workspace fixture', prefix: 'unrelated', unrelatedTrash: 'p2',
+  });
+  await assert.rejects(intake.bundle(session, await zipProductBundle(unrelated)), { status: 400 });
+  const committed = await intake.bundle(session, bytes, upload.approval);
+  assert.equal(committed.products[0].name, 'Chat bundle product');
+  assert.equal((await restarted.bundle(session, bytes, upload.approval)).replay, true);
+  assert.equal(await count(), before + 2);
+  const manifest = JSON.parse(await readFile(join(catalogBundle, 'manifest.json'), 'utf8'));
+  const download = await openMigratedAttachments(catalogBundle, manifest.sqlite.sha256);
+  const asset = await catalog.attachment('chat-bundle-w', 'chat-bundle-p', 'chat-bundle-a');
+  assert.equal(await (await download(asset)).text(), 'New catalog source');
+  assert.deepEqual(await catalog.detail('w2', 'p2'), original);
 }
 
 async function checkPackGroup(pool) {

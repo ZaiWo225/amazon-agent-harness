@@ -1,8 +1,52 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { zipSync } from 'fflate';
 import { exportLegacy } from '../../scripts/legacy-data.mjs';
+
+async function initializeLegacy(db, legacyApp) {
+  for (const file of ['schema.sql', 'migration_2.sql', 'migration_3.sql', 'migration_4.sql', 'migration_5.sql']) {
+    db.exec(await readFile(join(legacyApp, file), 'utf8'));
+  }
+}
+
+export async function createNewProductBundle(root, legacyApp, { dir, name, prefix = 'append', unrelatedTrash }) {
+  const source = join(root, dir);
+  const files = join(source, 'files');
+  await mkdir(files, { recursive: true });
+  const database = new DatabaseSync(join(source, 'app.sqlite3'));
+  const now = '2026-12-09';
+  const workspace = prefix + '-w';
+  const product = prefix + '-p';
+  try {
+    await initializeLegacy(database, legacyApp);
+    database.prepare('INSERT INTO workspaces VALUES (?,?,?,?)').run(workspace, name, 'active', now);
+    database.prepare('INSERT INTO products (id,workspace_id,name,market) VALUES (?,?,?,?)').run(product, workspace, name, 'UK');
+    database.prepare('INSERT INTO skus (id,product_id,code,name) VALUES (?,?,?,?)').run(prefix + '-s', product, 'EXTRA', 'Extra SKU');
+    const evidence = Buffer.from('New catalog source');
+    const digest = createHash('sha256').update(evidence).digest('hex');
+    const file = prefix + '.txt';
+    await writeFile(join(files, file), evidence);
+    database.prepare('INSERT INTO assets VALUES (?,?,?,?,?,?,?,?)')
+      .run(prefix + '-a', workspace, file, 'text/plain', evidence.length, digest, file, now);
+    if (unrelatedTrash) database.prepare('INSERT INTO management_trash VALUES (?,?,?,?,?,?)')
+      .run(prefix + '-trash', workspace, 'product', unrelatedTrash, 'Outside the bundle', now);
+  } finally {
+    database.close();
+  }
+  const bundle = join(root, dir + '-bundle');
+  await exportLegacy(source, bundle);
+  return bundle;
+}
+
+export async function zipProductBundle(bundle) {
+  const root = 'new-product/';
+  const entries = {};
+  for (const filename of ['manifest.json', 'snapshot.sqlite3']) entries[root + filename] = await readFile(join(bundle, filename));
+  for (const filename of await readdir(join(bundle, 'files'))) entries[root + 'files/' + filename] = await readFile(join(bundle, 'files', filename));
+  return zipSync(entries);
+}
 
 export async function createQuantityFixture(root, legacyApp) {
   const source = join(root, 'source');
@@ -43,9 +87,7 @@ export async function createQuantityFixture(root, legacyApp) {
     source_manifest: [{ asset_id: 'partial-source', filename: evidenceFile, sha256: checksum }],
     manual_history: [{ operation_id: 'legacy-record', source: 'user_request', modules: ['sku'] }] };
   try {
-    for (const file of ['schema.sql', 'migration_2.sql', 'migration_3.sql', 'migration_4.sql', 'migration_5.sql']) {
-      sqlite.exec(await readFile(join(legacyApp, file), 'utf8'));
-    }
+    await initializeLegacy(sqlite, legacyApp);
     sqlite.exec(`
       INSERT INTO workspaces VALUES ('w','Workshop','active','2026-11-30'), ('w2','Other','active','2026-11-30');
       INSERT INTO products (id,workspace_id,name) VALUES

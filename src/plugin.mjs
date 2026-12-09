@@ -19,6 +19,7 @@ import { createListingWritingSkill } from './listing-writing-skill.mjs';
 import { loadAmazonRules } from './amazon-rules.mjs';
 import { createKeywordClassifier } from './keyword-skill.mjs';
 import { createWorkflowReview, workflowReviewHandler } from './workflow-review.mjs';
+import { registerCatalogIntake } from './catalog-intake.mjs';
 
 export const name = 'amazon-p0-synthetic';
 export const inject = ['tools', 'webServer', 'connection', 'commands', 'systemPrompt', 'llm', 'agentDefaultModel'];
@@ -32,6 +33,10 @@ export async function apply(ctx) {
     pool.on('error', () => console.error('amazon-quantity: PostgreSQL idle connection lost'));
     await initializeQuantityRehearsal(pool, process.env.AMAZON_QUANTITY_SOURCE_SCHEMA);
     await registerCommerceUI(ctx, pool);
+    registerCatalogIntake(ctx, pool, {
+      catalogBundle: process.env.AMAZON_LEGACY_BUNDLE_DIR,
+      seedSchema: process.env.AMAZON_QUANTITY_SOURCE_SCHEMA,
+    });
     registerQuantityCommand(ctx, pool);
     registerQuantityChat(ctx, pool);
     const review = createWorkflowReview(pool);

@@ -12,11 +12,11 @@ function ident(value) {
   return '"' + value + '"';
 }
 
-export async function appendLocalProductBundle(pool, root, incoming, seedSchema) {
+export async function appendLocalProductBundle(pool, root, incoming, seedSchema, { catalogBundle, recordResult } = {}) {
   if (!/^amazon_stage_[a-f0-9]{24}$/.test(seedSchema ?? '')) throw new Error('Invalid catalog seed');
   const seed = ident(seedSchema);
   const target = ident(quantitySchema);
-  const bundle = join(root, 'bundle');
+  const bundle = catalogBundle ?? join(root, 'bundle');
   const { rows: [origin] } = await pool.query(`
     SELECT o.sha256 FROM ${target}.import_source o JOIN ${seed}.import_source s USING (sha256)
     WHERE current_database() ~ '^amazon_quantity_(rehearsal|test)(_[a-z0-9]+)?$'`);
@@ -36,7 +36,8 @@ export async function appendLocalProductBundle(pool, root, incoming, seedSchema)
     const { rows: assets } = await db.query(`SELECT * FROM ${stage}.assets ORDER BY legacy_row_order`);
     if (prior.rowCount) {
       for (const asset of assets) await downloadExisting(asset);
-      return { replay: true, products: imported.counts.products };
+      const result = { replay: true, products: imported.counts.products };
+      return recordResult ? recordResult(db, result) : result;
     }
 
     for (const table of quantityImportTables) {
@@ -68,7 +69,8 @@ export async function appendLocalProductBundle(pool, root, incoming, seedSchema)
       await downloadExisting(asset);
     }
     await db.query(`INSERT INTO ${target}.appended_catalog_sources VALUES ($1)`, [imported.stagingSchema]);
-    return { replay: false, products: imported.counts.products };
+    const result = { replay: false, products: imported.counts.products };
+    return recordResult ? recordResult(db, result) : result;
   });
 }
 

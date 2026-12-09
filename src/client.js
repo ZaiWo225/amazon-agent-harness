@@ -899,7 +899,9 @@ window.__ModuleLoader__.load({
       .amazon-flow-scope select,.amazon-flow-editor select{margin-left:6px;color:var(--flow-ink);background:var(--flow-surface);
         border:1px solid var(--flow-line);padding:5px 9px;border-radius:8px;max-width:min(250px,57vw)}
       .amazon-flow-scope select{border-radius:999px}
-      .amazon-flow-context{position:relative;width:fit-content;max-width:100%;margin:0 0 7px auto}
+      .amazon-scope-actions{display:flex;align-items:center;justify-content:flex-end;gap:7px;margin-bottom:7px}
+      .amazon-scope-actions .amazon-action{flex:none}
+      .amazon-flow-context{position:relative;width:fit-content;min-width:0;max-width:100%}
       .amazon-flow-context>summary{color:var(--flow-muted);background:var(--flow-surface);border:1px solid var(--flow-line);
         border-radius:999px;padding:3px 9px;font-size:12px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .amazon-flow-context-panel{position:absolute;inset-inline-end:0;z-index:3;box-sizing:border-box;width:min(400px,100cqi);margin-top:4px;
@@ -929,6 +931,18 @@ window.__ModuleLoader__.load({
       .amazon-flow-node[data-status="approved"] .amazon-flow-state{color:inherit}
       .amazon-flow-node:is([data-status="draft"],[data-status="review"],[data-status="returned"],[data-status="stale"]) .amazon-flow-state{color:var(--flow-amber)}
       .amazon-flow-editor{padding:12px 14px;max-height:min(52dvh,560px);overflow:auto;overscroll-behavior:contain}
+      .amazon-chat-intake-host:not(:empty)+.amazon-chat-task-host{display:none}
+      .amazon-intake-form{display:grid;gap:10px}
+      .amazon-intake-fields,.amazon-intake-sku-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:8px}
+      .amazon-intake-input{display:grid;gap:4px;min-width:0;font-size:13px}
+      .amazon-intake-input :is(input,select,textarea){box-sizing:border-box;width:100%;min-width:0;margin:0;color:var(--flow-ink);
+        background:var(--flow-surface);border:1px solid var(--flow-line);border-radius:7px;padding:6px 8px;font:inherit}
+      .amazon-intake-input textarea{resize:vertical}
+      .amazon-intake-row{min-width:0;margin:0;border:1px solid var(--flow-line);border-radius:9px;padding:8px}
+      .amazon-intake-row legend{padding:0 4px}
+      .amazon-intake-table{border-collapse:collapse;width:100%;text-align:left;font-size:13px}
+      .amazon-intake-table :is(th,td){border-bottom:1px solid var(--flow-line);padding:6px;overflow-wrap:anywhere}
+      .amazon-intake-text{white-space:pre-wrap;overflow-wrap:anywhere}
       [data-content-phase="hero"] .amazon-flow-editor{
         max-height:min(52dvh,560px,max(140px,calc(var(--dsh-conversation-viewport-height,100dvh)
           - var(--dsh-composer-height,190px) - var(--flow-scroll-inset,0px) - 57px)))}
@@ -1056,7 +1070,146 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'amazon-action', disabled: busy || !note.trim(),
             onClick: () => onDecision('returned', note) }, '退回修改')));
     }
-    function ProductWorkflow({ product, skus, picker, onTask, task, running, editorHost }) {
+
+    const intakePath = '/api/commerce/catalog-intake';
+    const emptyIntakeSku = { code: '', name: '', size: '', color: '', packQuantity: '' };
+
+    function CatalogIntake({ session, onClose, onSaved, onUse }) {
+      const heading = React.useRef(null);
+      const controller = React.useRef(null);
+      const intakeSession = React.useRef(session);
+      const [bundleEnabled, setBundleEnabled] = React.useState(false);
+      const [kind, setKind] = React.useState('manual');
+      const [product, setProduct] = React.useState({ name: '', brand: '', market: '', description: '', skus: [{ ...emptyIntakeSku }] });
+      const [bundle, setBundle] = React.useState(null);
+      const [draft, setDraft] = React.useState(null);
+      const [saved, setSaved] = React.useState(null);
+      const [busy, setBusy] = React.useState(false);
+      const [failure, setFailure] = React.useState('');
+
+      React.useEffect(() => {
+        const config = new AbortController();
+        heading.current?.focus();
+        commerceRequest(intakePath, null, config.signal)
+          .then(value => setBundleEnabled(value.bundleEnabled))
+          .catch(error => { if (!config.signal.aborted) setFailure(error.message); });
+        return () => {
+          config.abort();
+          controller.current?.abort();
+        };
+      }, []);
+
+      function editProduct(field, value) {
+        setProduct(current => ({ ...current, [field]: value }));
+      }
+      function editSku(index, field, value) {
+        setProduct(current => ({ ...current, skus: current.skus.map((sku, row) => row === index ? { ...sku, [field]: value } : sku) }));
+      }
+      function field(label, value, onChange, options = {}) {
+        const { multiline, ...props } = options;
+        return h('label', { className: 'amazon-intake-input' }, label, h(multiline ? 'textarea' : 'input', {
+          value, disabled: busy, onChange: event => onChange(event.target.value), ...props,
+        }));
+      }
+      async function submit(event) {
+        event.preventDefault();
+        if (controller.current) return;
+        const request = new AbortController();
+        controller.current = request;
+        intakeSession.current ??= session ?? ('session-' + crypto.randomUUID());
+        const sessionId = intakeSession.current;
+        setBusy(true);
+        setFailure('');
+        try {
+          let result;
+          if (kind === 'manual') {
+            result = await commerceRequest(intakePath, { session: sessionId, product, approval: draft?.approval }, request.signal);
+          } else {
+            const headers = { 'content-type': 'application/zip', 'x-amazon-intake-session': sessionId };
+            if (draft) headers['x-amazon-intake-approval'] = draft.approval;
+            const response = await fetch(intakePath + '-bundle', { method: 'POST', headers, body: bundle, signal: request.signal });
+            const data = await response.json().catch(() => null);
+            if (!response.ok || !data) throw new Error(data?.error || '商品包上传失败。');
+            result = data;
+          }
+          if (request.signal.aborted) return;
+          if (draft) {
+            setSaved(result);
+            onSaved(result.products);
+          } else {
+            setDraft(result);
+          }
+        } catch (error) {
+          if (!request.signal.aborted) setFailure(error.message);
+        } finally {
+          controller.current = null;
+          if (!request.signal.aborted) setBusy(false);
+        }
+      }
+      const manualFields = h(React.Fragment, null,
+        h('div', { className: 'amazon-intake-fields' },
+          field('商品名称', product.name, value => editProduct('name', value), { required: true, maxLength: 180 }),
+          field('品牌（选填）', product.brand, value => editProduct('brand', value), { maxLength: 120 }),
+          h('label', { className: 'amazon-intake-input' }, '站点', h('select', {
+            required: true, disabled: busy, value: product.market, onChange: event => editProduct('market', event.target.value),
+          }, h('option', { value: '' }, '选择站点'), Object.entries(workflowCountries)
+            .map(([code, name]) => h('option', { key: code, value: code }, name + ' ' + code))))),
+        field('商品描述（选填）', product.description, value => editProduct('description', value), { multiline: true, rows: 2, maxLength: 4000 }),
+        product.skus.map((sku, i) => h('fieldset', { key: i, className: 'amazon-intake-row' },
+          h('legend', null, 'SKU ' + (i + 1)),
+          h('div', { className: 'amazon-intake-sku-fields' },
+            field('SKU 编号', sku.code, value => editSku(i, 'code', value), { required: true, maxLength: 80 }),
+            field('SKU 名称（选填）', sku.name, value => editSku(i, 'name', value), { maxLength: 180 }),
+            field('规格（选填）', sku.size, value => editSku(i, 'size', value), { maxLength: 150 }),
+            field('颜色（选填）', sku.color, value => editSku(i, 'color', value), { maxLength: 100 }),
+            field('每包装数量（选填）', sku.packQuantity, value => editSku(i, 'packQuantity', value), { type: 'number', min: 1, max: 1000 })),
+          product.skus.length > 1 && h('button', { type: 'button', className: 'amazon-action', disabled: busy,
+            onClick: () => editProduct('skus', product.skus.filter((_, row) => row !== i)) }, '移除此 SKU'))),
+        product.skus.length < 100 && h('button', { type: 'button', className: 'amazon-action', disabled: busy,
+          onClick: () => editProduct('skus', [...product.skus, { ...emptyIntakeSku }]) }, '添加 SKU'));
+      const table = rows => h('table', { className: 'amazon-intake-table' },
+        h('thead', null, h('tr', null, ['SKU 编号', '名称', '规格', '颜色', '每包装数量']
+          .map(label => h('th', { key: label, scope: 'col' }, label)))),
+        h('tbody', null, rows.map(sku => h('tr', { key: sku.code }, [sku.code, sku.name, sku.size, sku.color, sku.packQuantity]
+          .map((value, i) => h('td', { key: i }, value || '未填写'))))));
+      const preview = draft?.preview;
+      return h('section', { className: 'amazon-flow-editor', 'aria-label': '添加商品' },
+        h('header', null, h('h3', { tabIndex: -1, ref: heading }, '添加商品'),
+          h('button', { type: 'button', className: 'amazon-action', disabled: busy, onClick: onClose }, '关闭添加商品')),
+        failure && h('p', { role: 'alert' }, failure),
+        saved ? h(React.Fragment, null,
+          h('p', { role: 'status' }, saved.replay ? '这些商品已入库。' : '已入库 ' + saved.products.length + ' 件商品。'),
+          h('ul', null, saved.products.map(item => h('li', { key: item.id }, item.name, ' ',
+            h('button', { type: 'button', className: 'amazon-action', onClick: () => onUse(item) }, '在此聊天运营'))))) :
+          h('form', { className: 'amazon-intake-form', onSubmit: submit },
+            !draft && h('div', { className: 'amazon-review-actions', role: 'group', 'aria-label': '录入方式' },
+              [['manual', '填写资料'], ['bundle', '上传商品包']].map(([id, label]) => h('button', {
+                key: id, type: 'button', className: 'amazon-action', 'aria-pressed': kind === id,
+                disabled: busy || (id === 'bundle' && !bundleEnabled),
+                onClick: () => { setKind(id); setFailure(''); },
+              }, label))),
+            draft ? h(React.Fragment, null,
+              h('p', { role: 'status' }, '请核对以下将要入库的资料。'),
+              kind === 'manual' ? h(React.Fragment, null,
+                h('p', null, preview.name + ' · ' + preview.market + (preview.brand ? ' · ' + preview.brand : '')),
+                h('p', null, '将建立同名项目及首版商品档案。'),
+                preview.description && h('p', { className: 'amazon-intake-text' }, preview.description),
+                table(preview.skus)) :
+                h(React.Fragment, null, h('p', null, preview.products.length + ' 件商品，' + preview.attachments + ' 份附件'),
+                  h('ul', null, preview.products.map(item => h('li', { key: item.id },
+                    [item.name, item.market, item.brand].filter(Boolean).join(' · '), ' · ', item.skuCodes.join('、')))))) :
+              (kind === 'manual' ? manualFields : h(React.Fragment, null,
+                h('label', { className: 'amazon-intake-input' }, '已校验的 v5 商品包（.zip，最多 32 MB）',
+                  h('input', { type: 'file', accept: '.zip', disabled: busy, onChange: event => setBundle(event.target.files[0] ?? null) })),
+                bundle && h('span', null, bundle.name))),
+            h('div', { className: 'amazon-review-actions' },
+              draft && h('button', { type: 'button', className: 'amazon-action', disabled: busy,
+                onClick: () => { setDraft(null); setFailure(''); } }, '返回编辑'),
+              h('button', { type: 'submit', className: 'amazon-action amazon-action--primary', 'aria-busy': busy,
+                disabled: busy || (kind === 'bundle' && !bundle) }, draft ? '确认入库' : '预览入库资料'))));
+    }
+
+    function ProductWorkflow({ product, skus, picker, addProduct, onTask, task, running, editorHost }) {
       const defaultMarket = Object.keys(workflowCountries).find(site => product.market === site || product.market === workflowCountries[site]);
       const [country, setCountry] = React.useState(task?.country ?? defaultMarket ?? 'UK');
       const [skuId, setSkuId] = React.useState(skus[0].id);
@@ -1188,13 +1341,16 @@ window.__ModuleLoader__.load({
       const scope = h('div', { className: 'amazon-flow-scope' }, picker,
         h('label', null, '站点', h('select', { value: country, disabled: saving,
           onChange: event => switchCountry(event.target.value) },
-        Object.entries(workflowCountries).map(([code, name]) => h('option', { key: code, value: code, 'data-market': code }, name + ' ' + code)))));
+        Object.entries(workflowCountries).map(([code, name]) => h('option', { key: code, value: code, 'data-market': code }, name + ' ' + code)))),
+        !running && addProduct);
       const failureNotice = failure && h('p', { role: 'alert' }, failure);
-      const context = running && h('details', { className: 'amazon-flow-context', ref: contextMenu },
-        h('summary', null, product.name + ' · ' + countryName),
-        h('div', { className: 'amazon-flow-context-panel' }, scope,
-          h(ListingVersions, { snapshot: listingResult?.path === listingPath ? listingResult : null, countryName,
-            view: listingOpen ? listingView : null, disabled: saving, onSelect: openListingVersion })));
+      const context = running && h('div', { className: 'amazon-scope-actions' },
+        h('details', { className: 'amazon-flow-context', ref: contextMenu },
+          h('summary', null, product.name + ' · ' + countryName),
+          h('div', { className: 'amazon-flow-context-panel' }, scope,
+            h(ListingVersions, { snapshot: listingResult?.path === listingPath ? listingResult : null, countryName,
+              view: listingOpen ? listingView : null, disabled: saving, onSelect: openListingVersion }))),
+        addProduct);
       return h(React.Fragment, null,
         !running && h(React.Fragment, null, h('h2', { className: 'amazon-flow-title' }, '运营流程'), scope, failureNotice),
         h(WorkflowTasks, { stages, active, onSelect: selectStage, disabled: saving, compact: running }),
@@ -1203,6 +1359,12 @@ window.__ModuleLoader__.load({
 
     function catalogKey(product) {
       return JSON.stringify([product.workspace_id, product.id]);
+    }
+
+    function mergeCatalogProducts(previous, added) {
+      const byKey = new Map((previous ?? []).map(item => [catalogKey(item), item]));
+      for (const item of added) byKey.set(catalogKey(item), item);
+      return [...byKey.values()];
     }
 
     function ChatWorkflow({ getChats, subscribe, onSelect, onTask, onSession, openTaskChat, bindNewChat, sessionList, workspaceList }) {
@@ -1215,6 +1377,8 @@ window.__ModuleLoader__.load({
       const [nextOffset, setNextOffset] = React.useState(null);
       const [offset, setOffset] = React.useState(0);
       const [session, setSession] = React.useState(null);
+      const [intakeFor, setIntakeFor] = React.useState(undefined);
+      const [intakeEnabled, setIntakeEnabled] = React.useState(false);
       const chats = React.useSyncExternalStore(subscribe, getChats);
       const sessions = React.useSyncExternalStore(sessionList.subscribe, sessionList.getSnapshot);
       const workspaces = React.useSyncExternalStore(workspaceList.subscribe, workspaceList.getSnapshot);
@@ -1230,6 +1394,8 @@ window.__ModuleLoader__.load({
         board.className = 'amazon-chat-flow-host';
         const editor = document.createElement('div');
         editor.className = 'amazon-chat-task-host';
+        const intake = document.createElement('div');
+        intake.className = 'amazon-chat-task-host amazon-chat-intake-host';
         const sidebar = document.createElement('div');
         function sync() {
           const body = root.querySelector('[data-conversation-content]');
@@ -1246,12 +1412,12 @@ window.__ModuleLoader__.load({
         const nativeSidebar = document.querySelector('[data-slot="sidebar"]');
         if (nativeSidebar) observer.observe(nativeSidebar, { childList: true, subtree: true });
         sync();
-        setSeats({ board, editor, sidebar, root });
-        return () => { observer.disconnect(); board.remove(); editor.remove(); sidebar.remove(); };
+        setSeats({ board, editor, intake, sidebar, root });
+        return () => { observer.disconnect(); board.remove(); editor.remove(); intake.remove(); sidebar.remove(); };
       }, []);
       React.useLayoutEffect(() => {
         if (!seats) return;
-        const { board, editor, root } = seats;
+        const { board, editor, intake, root } = seats;
         let anchoredBody;
         let movement = [];
         const updateClearance = () => {
@@ -1273,7 +1439,8 @@ window.__ModuleLoader__.load({
           }
           if (composer?.parentElement === scroll) {
             if (editor.nextElementSibling !== composer) composer.before(editor);
-            if (!running && board.nextElementSibling !== editor) editor.before(board);
+            if (intake.nextElementSibling !== editor) editor.before(intake);
+            if (!running && board.nextElementSibling !== intake) intake.before(board);
           }
           if (!running) return;
           if (anchoredBody !== body) {
@@ -1300,6 +1467,13 @@ window.__ModuleLoader__.load({
         if (enabled) return bindNewChat(setError);
       }, [enabled]);
       React.useEffect(() => {
+        if (!session) return;
+        setIntakeFor(current => {
+          if (current === null) return session;
+          return current === session ? current : undefined;
+        });
+      }, [session]);
+      React.useEffect(() => {
         const controller = new AbortController();
         fetch(catalogPath + '?offset=' + offset, { signal: controller.signal })
           .then(response => {
@@ -1309,8 +1483,9 @@ window.__ModuleLoader__.load({
           })
           .then(value => {
             if (!value?.quantityEditing || controller.signal.aborted) return;
+            setIntakeEnabled(value.catalogIntake === true);
             setNextOffset(value.nextOffset);
-            setCatalog(previous => [...(previous ?? []), ...value.products]);
+            setCatalog(previous => mergeCatalogProducts(previous, value.products));
           })
           .catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
         return () => controller.abort();
@@ -1337,14 +1512,26 @@ window.__ModuleLoader__.load({
         nextOffset !== null && h('button', { type: 'button', className: 'amazon-action',
           disabled: offset === nextOffset, onClick: () => setOffset(nextOffset) }, '加载更多商品'));
       const current = detail && catalogKey(detail.product) === chosen ? detail : null;
-      const scopePlaceholder = h(React.Fragment, null, h('div', { className: 'amazon-flow-scope' }, picker),
+      const addingProduct = intakeFor === null || (intakeFor !== undefined && intakeFor === session);
+      const addProduct = intakeEnabled && h('button', { type: 'button', className: 'amazon-action', disabled: addingProduct,
+        onClick: () => setIntakeFor(session) }, '添加商品');
+      const scopePlaceholder = h(React.Fragment, null, h('div', { className: 'amazon-flow-scope' }, picker, addProduct),
         chosen && !error && h('p', { role: 'status' }, current ? '此商品没有可运营的 SKU。' : '正在读取商品…'));
       const errorNotice = error && h('p', { role: 'alert' }, error);
+      const intake = seats && addingProduct && createPortal(h(CatalogIntake, { session,
+        onClose: () => setIntakeFor(undefined),
+        onSaved: added => setCatalog(previous => mergeCatalogProducts(previous, added)),
+        onUse: item => {
+          setDetail(null);
+          onSelect(session, item);
+          setIntakeFor(undefined);
+        },
+      }), seats.intake);
       const board = seats && (catalog || error) && createPortal(
         h('section', { className: 'amazon-flow', 'aria-label': '产品运营流程', 'data-placement': running ? 'side' : 'center' },
           h('style', null, actionCss + flowCss),
           current?.skus.length ? h(ProductWorkflow, { key: JSON.stringify([session, chosen]), product: current.product,
-            skus: current.skus, picker, task: chat?.task, running, editorHost: seats.editor,
+            skus: current.skus, picker, addProduct, task: chat?.task, running, editorHost: seats.editor,
             onTask: (country, stage) => {
               if (!running) launchBounds.current = workflowCardBounds(seats.board);
               onTask(session, current.product, country, stage).catch(failure => {
@@ -1366,7 +1553,7 @@ window.__ModuleLoader__.load({
             title: entry.product.name, onClick: () => openTaskChat(id).catch(failure => setError(failure.message)) },
           h('span', null, [workflowCountries[entry.task.country], productWorkflows[entry.task.stage]?.[0] ?? '运营流程'].join(' / ')),
           h('small', null, entry.product.name)))), seats.sidebar);
-      return h(React.Fragment, null, h('span', { ref: marker, hidden: true }), board, nav);
+      return h(React.Fragment, null, h('span', { ref: marker, hidden: true }), board, nav, intake);
     }
 
     function MigratedCatalog({ listing, offset, setOffset, onChat, onWorkflow, initialProduct }) {

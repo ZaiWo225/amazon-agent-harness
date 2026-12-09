@@ -166,7 +166,7 @@ async function reconcile(connection, schema, snapshot) {
   }
 }
 
-export async function importLegacy(pool, bundlePath) {
+export async function readVerifiedLegacyBundle(bundlePath) {
   const manifest = JSON.parse(await readFile(join(bundlePath, 'manifest.json'), 'utf8'));
   const dbPath = join(bundlePath, 'snapshot.sqlite3');
   const sqlite = await fileDigest(dbPath);
@@ -180,6 +180,11 @@ export async function importLegacy(pool, bundlePath) {
       || await verifyFiles(snapshot, join(bundlePath, 'files')) !== manifest.attachments) {
     throw new Error('Snapshot record or attachment count mismatch');
   }
+  return { manifest, sqlite, snapshot, counts };
+}
+
+export async function importLegacy(pool, bundlePath) {
+  const { manifest, sqlite, snapshot, counts } = await readVerifiedLegacyBundle(bundlePath);
   const schemaName = 'amazon_stage_' + sqlite.sha256.slice(0, 24);
   const schema = ident(schemaName);
   const connection = await pool.connect();
