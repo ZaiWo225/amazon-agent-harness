@@ -145,10 +145,10 @@ test('workflow exposes five sites and keeps historical Listing review separate f
   const scope = 'workspace=project&product=product&country=FR';
   const stage = { id: 'listing', status: 'review', fingerprint: 'fixture-fingerprint' };
   const versions = { current: { version: 'current' }, previous: { version: 'previous' } };
-  const render = (view, versionSite) => {
+  const render = (view, versionSite, currentStage = stage) => {
     states = [
       'FR', 'child', 'listing',
-      { path: '/api/commerce/workflow-review?' + scope + '&sku=child', data: { stages: { listing: stage } } },
+      { path: '/api/commerce/workflow-review?' + scope + '&sku=child', data: { stages: { listing: currentStage } } },
       { path: '/api/commerce/product-listings?' + scope.replace('FR', versionSite), data: versions },
       { kind: view, sequence: 1 }, view, '', '', false, 0,
     ];
@@ -164,6 +164,17 @@ test('workflow exposes five sites and keeps historical Listing review separate f
   assert.equal(previous.props['aria-pressed'], true);
   assert.equal(render('current', 'FR').some(node => node.type?.name === 'WorkflowReview'), true);
   assert.equal(render('current', 'UK').find(node => node.type?.name === 'ListingVersions').props.snapshot, null);
+  const listingCard = currentStage => {
+    const tasks = render('current', 'FR', currentStage).find(node => node.type?.name === 'WorkflowTasks');
+    return [...children(tasks.type(tasks.props))].find(node => node.props?.['data-stage'] === 'listing');
+  };
+  const completed = listingCard({ ...stage, status: 'approved' });
+  assert.equal(completed.props['data-status'], 'approved');
+  assert.equal(completed.children.find(child => child.props?.className === 'amazon-flow-state').children[0], '已完成');
+  const draft = listingCard({ ...stage, status: 'approved', pendingDraft: true });
+  assert.equal(draft.props['data-status'], 'draft');
+  assert.equal(draft.children.find(child => child.props?.className === 'amazon-flow-state').children[0], '待保存');
+  assert.equal(draft.props['aria-label'], '整款 Listing，待保存草稿');
 });
 
 test('demo asset has a static restricted route, explicit sample notice and valid script; disposal unregisters it', async () => {

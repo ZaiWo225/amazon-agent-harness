@@ -7,14 +7,50 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const panelId = 'amazon-data';
     function Mark({ size = 24 }) {
-      return h('span', { style: { color: '#326957', fontSize: size, fontWeight: 650, letterSpacing: '-2px' } }, 'a/');
+      return h('span', { style: { color: 'light-dark(#526a59,#a7b8a7)', fontSize: size, fontWeight: 650, letterSpacing: '-2px' } }, 'a/');
     }
     function Brand() {
       return h('span', { style: { fontSize: 15, fontWeight: 600, color: 'inherit', whiteSpace: 'nowrap' } }, 'Amazon 运营 Agent');
     }
     function DataIcon() {
-      return h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, 'aria-hidden': true },
+      return h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6,
+        'aria-hidden': true, 'data-amazon-catalog-icon': '' },
         h('path', { d: 'M4 5h16v14H4z M4 10h16 M10 10v9' }));
+    }
+    function installConversationEntry(layout) {
+      const info = layout?.panelInfo;
+      if (!info) return;
+      const entry = document.createElement('button');
+      entry.type = 'button';
+      entry.title = '对话';
+      entry.dataset.amazonConversationEntry = '';
+      entry.setAttribute('aria-label', '对话');
+      const glyph = document.createElement('span');
+      glyph.textContent = '▢';
+      glyph.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.textContent = '对话';
+      entry.append(glyph, label);
+      entry.onclick = () => layout.selectPanel(null);
+      function place() {
+        const data = document.querySelector('[data-slot="sidebar"] [data-amazon-catalog-icon]')?.closest('button');
+        if (!data) return;
+        const active = info.getSnapshot().activePanelId === null;
+        const classes = [...data.classList].filter(name => active || !name.endsWith('_panelActive')).join(' ');
+        if (entry.className !== classes) entry.className = classes;
+        // Reuse the native row's sizing and expanded/collapsed label presentation.
+        glyph.className = data.firstElementChild?.className ?? '';
+        label.className = data.children[1]?.className ?? '';
+        label.hidden = data.children.length < 2;
+        if (entry.nextElementSibling !== data) data.before(entry);
+        if (active) entry.setAttribute('aria-current', 'page');
+        else entry.removeAttribute('aria-current');
+      }
+      const observer = new MutationObserver(place);
+      observer.observe(document.body, { childList: true, subtree: true });
+      const unsubscribe = info.subscribe(place);
+      place();
+      return () => { observer.disconnect(); unsubscribe(); entry.remove(); };
     }
     const catalogPath = '/api/commerce/migrated-products';
     const archivePath = '/api/commerce/migrated-product-archive';
@@ -38,13 +74,13 @@ window.__ModuleLoader__.load({
         transform: translateY(2px); background: #cadfd1; box-shadow: inset 0 2px 3px #20463730;
       }
       .amazon-action[aria-expanded="true"], .amazon-action[aria-pressed="true"], .amazon-action--primary {
-        color: #fff; background: #255b49; border-color: #255b49;
+        color: #fff; background: #526a59; border-color: #526a59;
       }
       .amazon-action[aria-expanded="true"]:hover, .amazon-action--primary:hover:not(:disabled) {
-        background: #1a4738; color: #fff;
+        background: #425948; color: #fff;
       }
       .amazon-action[aria-expanded="true"]:active, .amazon-action--primary:active:not(:disabled) {
-        background: #10382b; color: #fff;
+        background: #344938; color: #fff;
       }
       .amazon-action:disabled { opacity: .58; cursor: default; }
       .amazon-action[aria-busy="true"] { opacity: 1; cursor: progress; }
@@ -805,13 +841,21 @@ window.__ModuleLoader__.load({
     const flowStages = ['keywords', 'competitors', 'listing', 'advertising', 'images'];
     const workflowCountries = { UK: '英国', DE: '德国', FR: '法国', IT: '意大利', ES: '西班牙' };
     const flowInput = {
-      keywords: '上传 Markdown', competitors: '上传 Excel', listing: '使用站点关键词',
+      keywords: '导入 .md', competitors: '导入 .xlsx', listing: '使用站点关键词',
       advertising: '使用站点关键词', images: '使用已保存 Listing',
+    };
+    const flowIcons = {
+      keywords: 'M4 4h8l8 8-8 8-8-8zM8 8h.01',
+      competitors: 'M3 20h18M5 16v-5h3v5M10.5 16V6h3v10M16 16V9h3v7',
+      listing: 'M6 3h8l5 5v13H6zM14 3v5h5M9 12h7M9 16h7',
+      advertising: 'M4 9h5l9-4v14l-9-4H4zM8 15l2 5h2l-1-4M21 9l1-2m-1 8 1 2',
+      images: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4m-5-7h.01',
     };
     const flowStatus = {
       ready: '待产出', review: '待人工检验', approved: '已通过', returned: '待修改',
       locked: '待解锁', stale: '需重新生成',
     };
+    const cardStatus = { ...flowStatus, approved: '已完成', draft: '待保存草稿' };
     const flowCriteria = {
       keywords: '核对站点、关键词相关性和分类。',
       competitors: '核对原表行号、数据证据和分析结论。',
@@ -820,73 +864,97 @@ window.__ModuleLoader__.load({
       images: '核对所选 SKU 的卖点、画面表达、张数及合规要求。',
     };
     const flowCss = `
-      [data-conversation-content]:has(>.amazon-chat-flow-host:not(:empty)){flex-direction:row}
       [data-conversation-content]:has(.amazon-chat-flow-host:not(:empty)) div:has(>span>[data-slot="conversation.hero.brand.mark"]){display:none}
-      [data-conversation-content]:has(.amazon-chat-flow-host:not(:empty))>[data-conversation-scroll]{min-width:0}
       [data-content-phase="hero"]:has(.amazon-chat-flow-host:not(:empty))>[data-conversation-scroll]{justify-content:safe center}
-      [data-conversation-content]>.amazon-chat-flow-host{flex:0 0 clamp(244px,28%,350px);overflow:auto;
-        border-left:1px solid #dde4dd;background:#f6f8f5;overscroll-behavior:contain;scrollbar-gutter:stable}
+      [data-phase]:has(.amazon-chat-flow-host:not(:empty)){background:light-dark(#f4efe8,#20211e)}
+      [data-phase]:has(.amazon-chat-flow-host:not(:empty)) [data-composer-card]{
+        background:light-dark(#faf7f1,#272a25);border-color:light-dark(#e3d9cc,#474b42);border-radius:18px}
+      [data-phase]:has(.amazon-chat-flow-host:not(:empty)) [data-composer-card] button[aria-label="发送消息"]:not(:disabled){
+        background:#526a59;color:#fff}
+      [data-amazon-conversation-entry][aria-current="page"]{
+        background:light-dark(#ebe8df,var(--dsw-alias-interactive-bg-hover))}
+      [data-conversation-content]:has(>.amazon-chat-flow-host:not(:empty)){container:amazon-chat / inline-size}
+      @container amazon-chat (max-width:1010px){
+        [data-conversation-content]>[data-conversation-scroll]:has(~.amazon-chat-flow-host:not(:empty)){
+          --flow-scroll-inset:var(--amazon-flow-clearance,0px);scroll-padding-block-start:var(--flow-scroll-inset)}
+        [data-conversation-content]>[data-conversation-scroll]:has(~.amazon-chat-flow-host:not(:empty))::before{
+          content:'';flex:0 0 var(--flow-scroll-inset)}
+      }
       .amazon-chat-flow-host,.amazon-chat-task-host{flex:none;min-width:0}
-      .amazon-flow,.amazon-chat-task-host{--flow-ink:#202c26;--flow-muted:#54645a;--flow-line:#d7e2d9;
-        --flow-accent:#235746;--flow-tint:#eaf3ed;--flow-amber:#784617;color:var(--flow-ink)}
-      .amazon-flow{margin:0 auto;padding:12px 24px 20px;max-width:896px;box-sizing:border-box}
-      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow{padding:18px 13px}
+      .amazon-chat-flow-host,.amazon-chat-task-host{container-type:inline-size}
+      [data-conversation-content]>.amazon-chat-flow-host{
+        position:absolute;inset:15px 18px auto auto;width:76px;z-index:2;pointer-events:none}
+      .amazon-flow,.amazon-chat-task-host{--flow-ink:light-dark(#26312a,#efefe9);--flow-muted:light-dark(#59645a,#bac0b6);
+        --flow-line:light-dark(#dfd8ce,#474b42);--flow-surface:light-dark(#faf7f1,#2c2e29);
+        --flow-accent:light-dark(#34523e,#a3d5b2);--flow-tint:light-dark(#e4ece3,#293b2b);
+        --flow-amber:light-dark(#784617,#f4bd84);color:var(--flow-ink);
+        font-family:Inter,"Segoe UI","Microsoft YaHei UI",sans-serif}
+      .amazon-flow{margin:0 auto;padding:12px 12px 16px;max-width:844px;box-sizing:border-box}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow{padding:0;margin:0}
       .amazon-chat-task-host:not(:empty){width:min(calc(100% - 28px),820px);margin:12px auto;box-sizing:border-box}
-      .amazon-flow-header,.amazon-review-actions,.amazon-flow-file{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-      .amazon-flow-header{font-size:13px}
-      .amazon-flow-title{min-width:0;margin-right:auto}
-      .amazon-flow-title h2{margin:0;font-size:clamp(21px,3vw,29px);font-weight:680;overflow-wrap:anywhere}
-      .amazon-flow-header label,.amazon-flow-market-label{color:var(--flow-muted);font-size:12px}
-      .amazon-flow-header select,.amazon-flow-editor select{margin-left:6px;color:var(--flow-ink);background:#fff;
-        border:1px solid #b9cbbd;padding:6px;border-radius:6px;max-width:100%}
-      .amazon-flow-header select{max-width:min(260px,58vw)}
-      .amazon-flow-markets{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:10px 0}
-      .amazon-flow-market-label{margin-right:3px}
-      .amazon-flow-market{min-height:32px;padding:4px 8px;color:var(--flow-ink);background:#fff;
-        border:1px solid var(--flow-line);border-radius:6px;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
-      .amazon-flow-market small{margin-right:4px;color:var(--flow-muted)}
-      .amazon-flow-market:hover:not(:disabled),.amazon-flow-market[aria-pressed="true"]{border-color:#9db4a3;background:var(--flow-tint)}
-      .amazon-flow-market[aria-pressed="true"]{color:var(--flow-accent);font-weight:700}
-      .amazon-flow-market:disabled,.amazon-flow-node:disabled{cursor:default}
-      .amazon-flow-market:focus-visible,.amazon-flow-node:focus-visible{outline:2px solid var(--flow-accent);outline-offset:2px}
-      .amazon-flow-versions,.amazon-flow-editor{min-width:0;padding:10px;border:1px solid var(--flow-line);border-radius:10px;background:#fff}
-      .amazon-flow-versions{margin-top:12px}
+      .amazon-flow-title{margin:0;text-align:center;font-size:clamp(24px,4.5cqi,34px);font-weight:600;letter-spacing:-.025em}
+      .amazon-flow-scope,.amazon-review-actions,.amazon-flow-file{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+      .amazon-flow-scope{justify-content:center;margin:11px 0 17px}
+      .amazon-flow-scope label{font-size:12px;color:var(--flow-muted);min-width:0}
+      .amazon-flow-scope select,.amazon-flow-editor select{margin-left:6px;color:var(--flow-ink);background:var(--flow-surface);
+        border:1px solid var(--flow-line);padding:5px 9px;border-radius:8px;max-width:min(250px,57vw)}
+      .amazon-flow-scope select{border-radius:999px}
+      .amazon-flow-context{position:relative;width:fit-content;max-width:100%;margin:0 0 7px auto}
+      .amazon-flow-context>summary{color:var(--flow-muted);background:var(--flow-surface);border:1px solid var(--flow-line);
+        border-radius:999px;padding:3px 9px;font-size:12px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .amazon-flow-context-panel{position:absolute;inset-inline-end:0;z-index:3;box-sizing:border-box;width:min(400px,100cqi);margin-top:4px;
+        background:var(--flow-surface);border:1px solid var(--flow-line);border-radius:9px;padding:12px;box-shadow:0 5px 18px #282a241c}
+      .amazon-flow-context-panel .amazon-flow-scope{justify-content:flex-start;margin:0}
+      .amazon-flow-versions,.amazon-flow-editor{min-width:0;padding:10px;border:1px solid var(--flow-line);
+        border-radius:10px;background:var(--flow-surface)}
+      .amazon-flow-versions{margin-top:10px}
       .amazon-flow-versions h3{margin:0;font-size:14px;font-weight:650}
-      .amazon-flow-progress{display:flex;align-items:center;gap:9px;margin:12px 0 8px;color:var(--flow-muted);font-size:12px}
-      .amazon-flow-progress progress{accent-color:var(--flow-accent);height:6px;width:64px}
-      .amazon-flow-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(133px,1fr));gap:8px}
-      .amazon-flow-node{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:3px;width:100%;min-height:94px;
-        padding:10px 12px;color:var(--flow-ink);background:#fff;border:1px solid var(--flow-line);border-radius:9px;
-        text-align:left;font:inherit;cursor:pointer;transition:background-color 150ms ease,border-color 150ms ease}
-      .amazon-flow-node:disabled{background:#f5f7f4}
-      .amazon-flow-node:hover:not(:disabled),.amazon-flow-node[aria-pressed="true"]{border-color:#87a899;background:var(--flow-tint)}
-      .amazon-flow-node[aria-pressed="true"]{box-shadow:inset 3px 0 var(--flow-accent)}
-      .amazon-flow-node:active:not(:disabled){box-shadow:inset 0 1px 3px #2149372b}
-      .amazon-flow-node strong{font-size:14px;font-weight:660}
+      .amazon-flow-cards{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:center;gap:14px;
+        max-width:716px;margin-inline:auto}
+      .amazon-flow-node{display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;align-content:center;gap:5px;
+        flex:0 0 min(132px,calc((100% - 56px)/5));aspect-ratio:1;min-width:0;padding:7px 5px;box-sizing:border-box;
+        color:var(--flow-ink);background:var(--flow-surface);border:1px solid light-dark(#fffcf6,#474b42);border-radius:12px;
+        box-shadow:inset 0 0 0 1px var(--flow-line),0 5px 13px #6d5f441c;text-align:center;font:inherit;cursor:pointer;
+        transition:background-color 220ms ease,border-color 220ms ease,color 220ms ease}
+      .amazon-flow-icon{width:24px;height:24px;color:var(--flow-accent);margin-bottom:3px}
+      .amazon-flow-node:disabled{cursor:default}
+      .amazon-flow-node:hover:not(:disabled){border-color:light-dark(#a7b8a7,#9b9e91)}
+      .amazon-flow-node[aria-pressed="true"]{border-color:light-dark(#6b7f6e,#b7baad)}
+      .amazon-flow-node:focus-visible,.amazon-flow-context>summary:focus-visible{outline:2px solid var(--flow-ink);outline-offset:2px}
+      .amazon-flow-node strong{font-size:14px;font-weight:650;line-height:1.25;overflow-wrap:anywhere}
       .amazon-flow-node small,.amazon-flow-versions small{color:var(--flow-muted);font-size:12px}
-      .amazon-flow-state{margin-top:2px;font-size:11px;font-weight:650;color:var(--flow-muted)}
-      .amazon-flow-node:is([data-status="ready"],[data-status="approved"]) .amazon-flow-state{color:var(--flow-accent)}
-      .amazon-flow-node:is([data-status="review"],[data-status="returned"],[data-status="stale"]) .amazon-flow-state{color:var(--flow-amber)}
-      .amazon-flow-editor{padding:12px 14px;max-height:min(52vh,560px);overflow:auto;overscroll-behavior:contain}
+      .amazon-flow-state{font-size:11px;font-weight:600;color:var(--flow-muted);overflow-wrap:anywhere}
+      .amazon-flow-node[data-status="approved"]{color:var(--flow-accent);background:var(--flow-tint);
+        border-color:light-dark(#a7b8a7,#608369);box-shadow:0 4px 10px #53645220}
+      .amazon-flow-node[data-status="approved"] .amazon-flow-state{color:inherit}
+      .amazon-flow-node:is([data-status="draft"],[data-status="review"],[data-status="returned"],[data-status="stale"]) .amazon-flow-state{color:var(--flow-amber)}
+      .amazon-flow-editor{padding:12px 14px;max-height:min(52dvh,560px);overflow:auto;overscroll-behavior:contain}
+      [data-content-phase="hero"] .amazon-flow-editor{
+        max-height:min(52dvh,560px,max(140px,calc(var(--dsh-conversation-viewport-height,100dvh)
+          - var(--dsh-composer-height,190px) - var(--flow-scroll-inset,0px) - 57px)))}
       .amazon-flow-editor>header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
       .amazon-flow-editor h3{margin:0;font-weight:650}
       .amazon-flow-editor p{margin-block:5px 8px}
       .amazon-flow-versions p{margin:5px 0 0;color:var(--flow-muted);font-size:12px}
       .amazon-flow-versions .amazon-action{display:flex;justify-content:flex-start;width:100%;min-height:30px;margin-top:5px;
-        padding:4px 7px;font-size:12px;text-align:left;background:#fff;color:var(--flow-ink);border-color:var(--flow-line)}
+        padding:4px 7px;font-size:12px;text-align:left;background:var(--flow-surface);color:var(--flow-ink);border-color:var(--flow-line)}
       .amazon-flow-versions .amazon-action:hover:not(:disabled),.amazon-flow-versions .amazon-action[aria-pressed="true"]{
         background:var(--flow-tint);color:var(--flow-accent);border-color:#9db4a3}
       .amazon-flow-file{margin:8px 0}
       .amazon-flow-file input{display:block;max-width:100%;margin-top:4px}
-      .amazon-review{background:#fff;border-left:3px solid var(--flow-accent);padding:12px;margin:14px 0;max-width:760px}
+      .amazon-review{background:var(--flow-surface);border-left:3px solid var(--flow-accent);padding:12px;margin:14px 0;max-width:760px}
       .amazon-review p{margin:0 0 8px}
       .amazon-review textarea{display:block;margin:4px 0 10px;width:100%;box-sizing:border-box}
       .amazon-review-actions{justify-content:flex-start}
-      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-cards{grid-template-columns:minmax(0,1fr)}
-      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node{min-height:0;grid-template-columns:minmax(0,1fr) auto;align-items:center}
-      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node small{grid-column:1;grid-row:2}
-      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-state{grid-column:2;grid-row:1 / span 2;text-align:right}
-      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-title h2{font-size:20px}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:15px}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node{width:100%;gap:3px;padding:5px 4px;
+        border:1px solid var(--flow-line);border-radius:50%;corner-shape:round;pointer-events:auto}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node[aria-pressed="true"]{
+        border-color:light-dark(#6b7f6e,#b7baad)}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node[data-status="approved"]{
+        border-color:light-dark(#a7b8a7,#608369)}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node strong{font-size:12px;line-height:1.1}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node :is(small,.amazon-flow-icon){display:none}
       .amazon-task-chats{display:grid;gap:4px;padding:9px 8px;border-bottom:1px solid #d7e2d9;max-height:30vh;overflow:auto}
       .amazon-task-chats h2{font-size:12px;margin:0;color:var(--dsw-alias-label-secondary)}
       .amazon-task-chats button{min-width:0;text-align:left;padding:5px 8px;
@@ -895,41 +963,61 @@ window.__ModuleLoader__.load({
       .amazon-task-chats button small{color:var(--dsw-alias-label-secondary)}
       .amazon-task-chats button:hover,.amazon-task-chats button[aria-current="page"]{background:var(--dsw-alias-interactive-bg-hover)}
       [data-sidebar-collapsed] .amazon-task-chats{display:none}
-      @media(max-width:1000px){
-        [data-conversation-content]:has(>.amazon-chat-flow-host:not(:empty)){flex-direction:column-reverse}
-        [data-conversation-content]>.amazon-chat-flow-host{flex:0 0 auto;max-height:34vh;border-left:0;border-bottom:1px solid #dde4dd}
-        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow{padding:8px 12px}
-        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-cards{grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}
-        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node{grid-template-columns:minmax(0,1fr);padding:6px 8px}
-        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-state{grid-column:auto;grid-row:auto;text-align:left}
+      @container (max-width:680px){
+        .amazon-flow-cards{gap:8px}
+        .amazon-flow-node{flex-basis:min(132px,calc((100% - 16px)/3));padding:4px}
+        .amazon-flow-node strong{font-size:13px}
+        .amazon-flow-node small{font-size:11px}
+        .amazon-flow-icon{width:19px;height:19px;margin-bottom:0}
       }
-      @media(max-width:600px){
-        .amazon-flow{padding-inline:12px}
-        .amazon-flow-editor{padding:9px}
-        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-title h2{font-size:17px}
-        [data-conversation-content]>.amazon-chat-flow-host :is(.amazon-flow-market-label,.amazon-flow-market small,.amazon-flow-node small){display:none}
-        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-market{min-height:28px;padding:3px 7px}
-        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-progress{margin:6px 0}
-        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-cards{gap:5px}
+      @container amazon-chat (max-width:700px){
+        [data-conversation-content]>.amazon-chat-flow-host{width:54px;inset:10px 12px auto auto}
+        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-cards{gap:7px}
+        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node strong{font-size:10px}
+        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-state{font-size:9px}
       }
       @media(prefers-reduced-motion:reduce){.amazon-flow-node{transition:none}}
     `;
-    function WorkflowTasks({ stages, active, onSelect, disabled }) {
-      const approved = flowStages.filter(id => stages?.[id]?.status === 'approved' && !stages[id].pendingDraft).length;
+    function WorkflowTasks({ stages, active, onSelect, disabled, compact, emptyStatus = '读取中' }) {
       return h('nav', { className: 'amazon-flow-tasks', 'aria-label': '站点任务' },
-        stages && h('div', { className: 'amazon-flow-progress' }, h('progress', { max: flowStages.length, value: approved,
-          'aria-label': '已通过的站点任务' }), approved + ' / ' + flowStages.length + ' 已通过'),
         h('div', { className: 'amazon-flow-cards' }, flowStages.map(id => {
-            const stage = stages?.[id];
-            const waiting = stage?.status === 'locked' && stage.missing?.length ? '待' + stage.missing.join('、') : null;
-            return h('button', { key: id, type: 'button', className: 'amazon-flow-node', 'aria-pressed': active === id,
-              'data-stage': id, 'data-status': stage?.status,
-              disabled: disabled || !stage || (stage.status === 'locked' && !stage.fingerprint && !stage.pendingDraft),
-              onClick: () => onSelect(id) },
-            h('strong', null, productWorkflows[id][0]),
-            h('small', null, flowInput[id]),
-            stage && h('span', { className: 'amazon-flow-state' }, stage.pendingDraft ? '待保存草稿' : waiting ?? flowStatus[stage.status]));
-          })));
+          const stage = stages?.[id];
+          const status = stage?.pendingDraft ? 'draft' : stage?.status;
+          const waiting = status === 'locked' && stage.missing?.length ? '待' + stage.missing.join('、') : null;
+          const fullStatus = waiting ?? cardStatus[status] ?? emptyStatus;
+          const shortStatus = {
+            review: '待检验', draft: '待保存', stale: '需重生成',
+            locked: waiting ? (id === 'images' ? '待 Listing' : '待词库') : cardStatus.locked,
+          };
+          return h('button', { key: id, type: 'button', className: 'amazon-flow-node', 'aria-pressed': active === id,
+            'data-stage': id, 'data-status': status,
+            title: compact ? productWorkflows[id][0] + ' · ' + fullStatus : undefined,
+            'aria-label': compact ? productWorkflows[id][0] + '，' + fullStatus : undefined,
+            disabled: disabled || !stage || (status === 'locked' && !stage.fingerprint),
+            onClick: () => onSelect(id) },
+          h('svg', { className: 'amazon-flow-icon', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+            strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+          h('path', { d: flowIcons[id] })),
+          h('strong', null, productWorkflows[id][0]),
+          h('small', null, flowInput[id]),
+          h('span', { className: 'amazon-flow-state' }, compact ? shortStatus[status] ?? fullStatus : fullStatus));
+        })));
+    }
+
+    function animateWorkflowCards(board, previous) {
+      if (!previous || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return [];
+      const animations = [];
+      for (const card of board.querySelectorAll('[data-stage]')) {
+        const from = previous.get(card.dataset.stage);
+        const to = card.getBoundingClientRect();
+        if (!from || !to.width || !to.height) continue;
+        const transform = `translate(${from.x - to.x}px, ${from.y - to.y}px) scale(${from.width / to.width}, ${from.height / to.height})`;
+        animations.push(card.animate([
+          { transform, transformOrigin: 'top left', borderRadius: '12px' },
+          { transform: 'none', transformOrigin: 'top left', borderRadius: '50%' },
+        ], { duration: 260, easing: 'cubic-bezier(.2,.75,.25,1)' }));
+      }
+      return animations;
     }
     function ListingVersions({ snapshot, countryName, view, disabled, onSelect }) {
       const versions = [['candidate', '打开待审草稿'], ['current', '打开当前版'], ['previous', '打开上一版']];
@@ -977,6 +1065,7 @@ window.__ModuleLoader__.load({
       const [saving, setSaving] = React.useState(false);
       const [reload, setReload] = React.useState(0);
       const editorHeading = React.useRef(null);
+      const contextMenu = React.useRef(null);
       const sku = skus.find(row => row.id === skuId) ?? skus[0];
       const path = '/api/commerce/workflow-review?' + new URLSearchParams(workflowScope(product, country, sku));
       const listingPath = productListingsPath(workflowScope(product, country));
@@ -1015,6 +1104,7 @@ window.__ModuleLoader__.load({
       const viewingPrevious = listingOpen && listingView === 'previous';
 
       function focusEditor() {
+        if (contextMenu.current) contextMenu.current.open = false;
         requestAnimationFrame(() => editorHeading.current?.focus());
       }
       function selectStage(id) {
@@ -1090,20 +1180,20 @@ window.__ModuleLoader__.load({
         stage?.pendingDraft && !viewingPrevious && h('p', null, '先保存当前 Listing 草稿，再进行检验。'),
         stage && !viewingPrevious && !stage.pendingDraft && ['review', 'approved', 'returned'].includes(stage.status) &&
           h(WorkflowReview, { key: active + stage.fingerprint + stage.status, stage, busy: saving, onDecision: decide }));
+      const scope = h('div', { className: 'amazon-flow-scope' }, picker,
+        h('label', null, '站点', h('select', { value: country, disabled: saving,
+          onChange: event => switchCountry(event.target.value) },
+        Object.entries(workflowCountries).map(([code, name]) => h('option', { key: code, value: code, 'data-market': code }, name + ' ' + code)))));
+      const failureNotice = failure && h('p', { role: 'alert' }, failure);
+      const context = running && h('details', { className: 'amazon-flow-context', ref: contextMenu },
+        h('summary', null, product.name + ' · ' + countryName),
+        h('div', { className: 'amazon-flow-context-panel' }, scope,
+          h(ListingVersions, { snapshot: listingResult?.path === listingPath ? listingResult : null, countryName,
+            view: listingOpen ? listingView : null, disabled: saving, onSelect: openListingVersion })));
       return h(React.Fragment, null,
-        h('div', { className: 'amazon-flow-header' },
-          h('div', { className: 'amazon-flow-title' }, h('h2', null, '运营流程')), picker),
-        h('div', { className: 'amazon-flow-markets', role: 'group', 'aria-label': '选择 Amazon 站点' },
-          h('span', { className: 'amazon-flow-market-label', 'aria-hidden': true }, '站点'),
-          Object.entries(workflowCountries).map(([code, name]) =>
-            h('button', { key: code, type: 'button', className: 'amazon-flow-market', 'data-market': code,
-              'aria-pressed': code === country, disabled: saving, onClick: () => switchCountry(code) },
-            h('small', null, code), name))),
-        failure && h('p', { role: 'alert' }, failure),
-        h(WorkflowTasks, { stages, active, onSelect: selectStage, disabled: saving }),
-        running && h(ListingVersions, { snapshot: listingResult?.path === listingPath ? listingResult : null, countryName,
-          view: listingOpen ? listingView : null, disabled: saving, onSelect: openListingVersion }),
-        editor && editorHost && createPortal(editor, editorHost));
+        !running && h(React.Fragment, null, h('h2', { className: 'amazon-flow-title' }, '运营流程'), scope, failureNotice),
+        h(WorkflowTasks, { stages, active, onSelect: selectStage, disabled: saving, compact: running }),
+        editorHost && (running || editor) && createPortal(h(React.Fragment, null, context, running && failureNotice, editor), editorHost));
     }
 
     function catalogKey(product) {
@@ -1112,6 +1202,7 @@ window.__ModuleLoader__.load({
 
     function ChatWorkflow({ getChats, subscribe, onSelect, onTask, onSession, openTaskChat, bindNewChat, sessionList, workspaceList }) {
       const marker = React.useRef(null);
+      const launchBounds = React.useRef(null);
       const [seats, setSeats] = React.useState(null);
       const [catalog, setCatalog] = React.useState(null);
       const [detail, setDetail] = React.useState(null);
@@ -1119,14 +1210,13 @@ window.__ModuleLoader__.load({
       const [nextOffset, setNextOffset] = React.useState(null);
       const [offset, setOffset] = React.useState(0);
       const [session, setSession] = React.useState(null);
-      const [phase, setPhase] = React.useState('hero');
       const chats = React.useSyncExternalStore(subscribe, getChats);
       const sessions = React.useSyncExternalStore(sessionList.subscribe, sessionList.getSnapshot);
       const workspaces = React.useSyncExternalStore(workspaceList.subscribe, workspaceList.getSnapshot);
       const chat = chats[session ?? ''];
       const selected = chat?.product;
       const chosen = selected ? catalogKey(selected) : '';
-      const running = phase === 'active' || !!chat?.task;
+      const running = !!chat?.task;
       React.useLayoutEffect(() => {
         const root = marker.current?.closest('[data-phase]');
         if (!root) return;
@@ -1141,7 +1231,6 @@ window.__ModuleLoader__.load({
           const phase = body?.dataset.contentPhase ?? 'hero';
           setSession(id);
           onSession(id, phase);
-          setPhase(phase);
           const sidebarWorkspace = document.querySelector('[data-slot="sidebar.workspaces"]');
           if (sidebarWorkspace && sidebar.nextElementSibling !== sidebarWorkspace) sidebarWorkspace.before(sidebar);
         }
@@ -1157,22 +1246,47 @@ window.__ModuleLoader__.load({
       React.useLayoutEffect(() => {
         if (!seats) return;
         const { board, editor, root } = seats;
+        let anchoredBody;
+        let movement = [];
+        const updateClearance = () => {
+          if (anchoredBody) anchoredBody.style.setProperty('--amazon-flow-clearance', (board.offsetHeight + 16) + 'px');
+        };
+        const resize = new ResizeObserver(updateClearance);
         function place() {
           const body = root.querySelector('[data-conversation-content]');
           const scroll = body?.querySelector('[data-conversation-scroll]');
           if (!scroll) return;
+          const composer = scroll.querySelector('[data-composer-seat]');
           const target = running ? body : scroll;
           if (board.parentElement !== target) {
             if (running) target.append(board);
-            else target.prepend(board);
+            else if (composer?.parentElement === scroll) composer.before(board);
+            else scroll.prepend(board);
           }
-          const composer = scroll.querySelector('[data-composer-seat]');
-          if (composer?.parentElement === scroll && editor.nextElementSibling !== composer) composer.before(editor);
+          if (composer?.parentElement === scroll) {
+            if (editor.nextElementSibling !== composer) composer.before(editor);
+            if (!running && board.nextElementSibling !== editor) editor.before(board);
+          }
+          if (!running) return;
+          if (anchoredBody !== body) {
+            anchoredBody?.style.removeProperty('--amazon-flow-clearance');
+            anchoredBody = body;
+            resize.observe(board);
+            updateClearance();
+          }
+          const previous = launchBounds.current;
+          launchBounds.current = null;
+          if (previous) movement = animateWorkflowCards(board, previous);
         }
         const observer = new MutationObserver(place);
         observer.observe(root, { childList: true, subtree: true });
         place();
-        return () => observer.disconnect();
+        return () => {
+          observer.disconnect();
+          resize.disconnect();
+          for (const animation of movement) animation.cancel();
+          anchoredBody?.style.removeProperty('--amazon-flow-clearance');
+        };
       }, [seats, running]);
       const enabled = !!catalog;
       React.useEffect(() => {
@@ -1206,27 +1320,40 @@ window.__ModuleLoader__.load({
       }, [chosen]);
       const items = catalog ?? [];
       const products = selected && !items.some(item => catalogKey(item) === chosen) ? [selected, ...items] : items;
-      const picker = h('label', null, '商品', h('select', { value: chosen, onChange: event => {
-        setError('');
-        setDetail(null);
-        onSelect(session, products.find(item => catalogKey(item) === event.target.value) ?? null);
-      } }, h('option', { value: '' }, '选择商品'),
-      products.map(product => h('option', { key: catalogKey(product), value: catalogKey(product) }, product.name))));
+      const picker = h(React.Fragment, null,
+        h('label', null, '商品', h('select', { value: chosen, onChange: event => {
+          setError('');
+          setDetail(null);
+          onSelect(session, products.find(item => catalogKey(item) === event.target.value) ?? null);
+        } }, h('option', { value: '' }, '选择商品'),
+        products.map(product => h('option', { key: catalogKey(product), value: catalogKey(product) }, product.name)))),
+        nextOffset !== null && h('button', { type: 'button', className: 'amazon-action',
+          disabled: offset === nextOffset, onClick: () => setOffset(nextOffset) }, '加载更多商品'));
       const current = detail && catalogKey(detail.product) === chosen ? detail : null;
+      const scopePlaceholder = h(React.Fragment, null, h('div', { className: 'amazon-flow-scope' }, picker),
+        chosen && !error && h('p', { role: 'status' }, current ? '此商品没有可运营的 SKU。' : '正在读取商品…'));
+      const errorNotice = error && h('p', { role: 'alert' }, error);
       const board = seats && (catalog || error) && createPortal(
         h('section', { className: 'amazon-flow', 'aria-label': '产品运营流程', 'data-placement': running ? 'side' : 'center' },
           h('style', null, actionCss + flowCss),
           current?.skus.length ? h(ProductWorkflow, { key: JSON.stringify([session, chosen]), product: current.product,
             skus: current.skus, picker, task: chat?.task, running, editorHost: seats.editor,
-            onTask: (country, stage) => onTask(session, current.product, country, stage).catch(failure => setError(failure.message)) }) :
+            onTask: (country, stage) => {
+              if (!running) {
+                launchBounds.current = new Map(Array.from(seats.board.querySelectorAll('[data-stage]'),
+                  card => [card.dataset.stage, card.getBoundingClientRect()]));
+              }
+              onTask(session, current.product, country, stage).catch(failure => {
+                launchBounds.current = null;
+                setError(failure.message);
+              });
+            } }) :
             h(React.Fragment, null,
-              h('div', { className: 'amazon-flow-header' },
-                h('div', { className: 'amazon-flow-title' }, h('h2', null, '运营流程')), picker),
-              h(WorkflowTasks, { disabled: true }),
-              chosen && !error && h('p', { role: 'status' }, current ? '此商品没有可运营的 SKU。' : '正在读取商品…')),
-          nextOffset !== null && h('button', { type: 'button', className: 'amazon-action',
-            disabled: offset === nextOffset, onClick: () => setOffset(nextOffset) }, '加载更多商品'),
-          error && h('p', { role: 'alert' }, error)), seats.board);
+              !running && h(React.Fragment, null, h('h2', { className: 'amazon-flow-title' }, '运营流程'), scopePlaceholder),
+              h(WorkflowTasks, { disabled: true, compact: running,
+                emptyStatus: chosen ? current ? '无可用 SKU' : '读取中' : '待选商品' }),
+              running && createPortal(scopePlaceholder, seats.editor)),
+          running && errorNotice ? createPortal(errorNotice, seats.editor) : errorNotice), seats.board);
       const taskChats = Object.entries(chats).filter(([id, entry]) => id && entry.task && entry.product &&
         (sessions.byId[id] || !entry.task.hasConversation) && !workspaces.archivedSessionIds.includes(id)).reverse();
       const nav = seats && enabled && taskChats.length > 0 && createPortal(
@@ -1549,6 +1676,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist', id: panelId, label: '数据管理', order: -100,
         }, DataIcon));
+        ctx.effect(() => installConversationEntry(ctx.layout));
         // This pinned Harness version hardcodes its title suffix; no public title setting exists.
         ctx.effect(() => {
           const update = () => {
