@@ -13,7 +13,7 @@ import { createQuantityService, initializeQuantityRehearsal, parseQuantityComman
 import { quantityChatTools, quantityScopeResponse, registerQuantityChat, requestedPackGroup, requestedQuantity } from '../src/quantity-chat.mjs';
 import { createPackGroupService, findPackProduct, readPackGroups } from '../src/product-quantity.mjs';
 import { initialQuantityArchiveId } from '../src/quantity-archive.mjs';
-import { attachmentHandler, openMigratedAttachments } from '../src/migrated-attachments.mjs';
+import { attachmentHandler, catalogAttachmentResponse, openMigratedAttachments } from '../src/migrated-attachments.mjs';
 import { createKeywordLibrary } from '../src/keyword-library.mjs';
 import { createKeywordClassifier } from '../src/keyword-skill.mjs';
 import { loadAmazonRules } from '../src/amazon-rules.mjs';
@@ -28,7 +28,7 @@ import { createAdArchitecture } from '../src/ad-architecture.mjs';
 import { createImagePlanning } from '../src/image-planning.mjs';
 import { skuWorkflowHandler } from '../src/sku-workflow-reports.mjs';
 import { createWorkflowReview, workflowReviewHandler } from '../src/workflow-review.mjs';
-import { createCatalogIntake } from '../src/catalog-intake.mjs';
+import { catalogIntakeHandler, createCatalogIntake } from '../src/catalog-intake.mjs';
 import { createNewProductBundle, createQuantityFixture, zipProductBundle } from './fixtures/quantity-legacy.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
@@ -138,6 +138,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await checkLocalCatalogAppend(pool, root, bundle, stagingSchema);
       await checkPackGroup(pool);
       await checkCatalogIntake(pool, root, stagingSchema);
+      await checkDraftIntake(pool);
     } finally {
       if (pool) await pool.end();
       try {
@@ -595,6 +596,86 @@ async function checkCatalogIntake(pool, root, seedSchema) {
   const asset = await catalog.attachment('chat-bundle-w', 'chat-bundle-p', 'chat-bundle-a');
   assert.equal(await (await download(asset)).text(), 'New catalog source');
   assert.deepEqual(await catalog.detail('w2', 'p2'), original);
+}
+
+async function checkDraftIntake(pool) {
+  const catalog = createMigratedCatalog(pool, quantitySchema);
+  const intake = createCatalogIntake(pool);
+  const session = 'session-d123';
+  const create = { action: 'create', requestId: randomUUID() };
+  const [first, duplicate] = await Promise.all([intake.changeDraft(session, create), intake.changeDraft(session, create)]);
+  const [product] = first.products;
+  assert.equal(duplicate.products[0].id, product.id);
+  assert.equal(Number(first.replay) + Number(duplicate.replay), 1);
+  const restarted = createCatalogIntake(pool);
+  assert.equal((await restarted.changeDraft(session, create)).products[0].id, product.id);
+  await assert.rejects(restarted.changeDraft('session-ca11', create), { status: 409 });
+  const scope = { workspace: product.workspace_id, product: product.id };
+  const detail = () => catalog.detail(scope.workspace, scope.product);
+  const archive = () => catalog.archive(scope.workspace, scope.product);
+  const empty = await detail();
+  assert.deepEqual([empty.product.name, empty.product.market, empty.product.intake_revision], ['未命名商品', '', 0]);
+  assert.equal(empty.attachments, true);
+  assert.equal((await catalog.detail('w2', 'p2')).attachments, undefined);
+  assert.deepEqual([empty.skus, empty.sources, (await archive()).versions], [[], [], []]);
+  assert.ok((await catalog.list(0)).products.some(row => row.id === product.id));
+
+  const content = 'Synthetic specification\n20 cm';
+  const sourceUrl = new URL('http://localhost/api/commerce/catalog-product-source');
+  sourceUrl.search = new URLSearchParams({ ...scope, name: '商品规格.txt' });
+  const upload = () => catalogIntakeHandler(restarted, 'source')(new Request(sourceUrl, { method: 'POST', body: content }));
+  const uploads = await Promise.all([upload(), upload()]);
+  assert.deepEqual(uploads.map(response => response.status), [200, 200]);
+  const [asset, replay] = await Promise.all(uploads.map(response => response.json()));
+  assert.equal(asset.id, replay.id);
+  assert.equal(Number(asset.replay) + Number(replay.replay), 1);
+  await assert.rejects(restarted.upload({ ...scope, workspace: 'w' }, 'wrong.txt', Buffer.from('wrong')), { status: 404 });
+  let abortChecks = 0;
+  await assert.rejects(restarted.upload(scope, 'cancelled.txt', Buffer.from('rolled back'), {
+    throwIfAborted() { if (++abortChecks === 2) throw Error('cancel before commit'); },
+  }), /cancel before commit/);
+  assert.deepEqual((await detail()).sources.map(row => row.id), [asset.id]);
+  const owned = await catalog.attachment(scope.workspace, scope.product, asset.id);
+  const { rows: [stored] } = await pool.query('SELECT content FROM amazon_quantity.catalog_source_uploads WHERE asset_id=$1', [asset.id]);
+  assert.equal(await catalogAttachmentResponse(owned, stored.content).text(), content);
+  assert.equal(await catalog.attachment('w', scope.product, asset.id), undefined);
+
+  const update = { ...scope, action: 'update', requestId: randomUUID(), revision: 0,
+    details: { name: 'Progressive intake', brand: 'Synthetic', description: 'A checked fact.' } };
+  await intake.changeDraft(session, update);
+  assert.equal((await detail()).product.market, '');
+  assert.equal((await detail()).skus.length, 0);
+  await assert.rejects(intake.changeDraft(session, { ...update, requestId: randomUUID() }), { status: 409 });
+  await assert.rejects(intake.changeDraft(session, { ...update, workspace: 'w', requestId: randomUUID() }), { status: 404 });
+  const addSku = { ...update, requestId: randomUUID(), revision: 1,
+    details: { market: 'UK', skus: [{ code: 'PROG-001', size: '20 cm' }] } };
+  await intake.changeDraft(session, addSku);
+  const final = await detail();
+  assert.equal(final.product.id, product.id);
+  assert.equal(final.product.brand, 'Synthetic');
+  assert.equal(final.product.intake_revision, 2);
+  assert.deepEqual(final.skus.map(row => [row.code, row.pack_quantity]), [['PROG-001', null]]);
+  const versions = (await archive()).versions;
+  assert.deepEqual(versions.map(version => version.version), ['3', '2']);
+  const head = JSON.parse(versions[0].content);
+  assert.equal(head.source_manifest[0].asset_id, asset.id);
+  assert.equal(head.product.field_confirmations.brand.source, 'user');
+  assert.equal(head.skus[0].manual_confirmation.source, 'user');
+  assert.equal(await intake.changeDraft(session, addSku).then(result => result.replay), true);
+  const skuId = final.skus[0].id;
+  const supplement = { ...addSku, requestId: randomUUID(), revision: 2,
+    details: { skuUpdates: [{ id: skuId, color: 'Green', packQuantity: 2 }] } };
+  await intake.changeDraft(session, supplement);
+  const edit = patch => intake.changeDraft(session, { ...supplement, requestId: randomUUID(), revision: 3,
+    details: { skuUpdates: [patch] } });
+  await assert.rejects(edit({ id: 's', color: 'Wrong SKU' }), { status: 404 });
+  await assert.rejects(edit({ id: skuId, color: 'Rolled back', packQuantity: 3 }), { status: 409 });
+  const after = (await detail()).skus[0];
+  assert.deepEqual(JSON.parse(after.attributes), { size: '20 cm', color: 'Green' });
+  assert.equal(after.pack_quantity, '2');
+  const archiveRevised = (await archive()).versions.map(version => JSON.parse(version.content));
+  assert.deepEqual(archiveRevised.map(doc => [doc.skus.length, doc.skus[0].color]), [[1, 'Green'], [1, '']]);
+  assert.equal(archiveRevised[0].source_manifest[0].asset_id, asset.id);
 }
 
 async function checkPackGroup(pool) {

@@ -1,54 +1,19 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { dirname } from 'node:path';
 import { transaction } from './postgres-products.mjs';
-import { createQuantityArchive } from './quantity-archive.mjs';
+import { createQuantityArchive, QuantityError } from './quantity-archive.mjs';
 import { appendLocalProductBundle } from '../scripts/append-local-product-bundle.mjs';
 import { CatalogIntakeError, maxCatalogZipBytes, withCatalogIntakeBundle } from './catalog-intake-bundle.mjs';
+import { createCatalogDraft, insertCatalogProduct, insertCatalogSkus, intakeDraftDetails, intakeProduct, intakeScope, intakeText,
+  maxCatalogSourceBytes, updateCatalogDraft, uploadCatalogSource } from './catalog-product-draft.mjs';
 
 const manualPath = '/api/commerce/catalog-intake';
 const bundlePath = '/api/commerce/catalog-intake-bundle';
-const markets = new Set(['UK', 'DE', 'FR', 'IT', 'ES']);
+const sourcePath = '/api/commerce/catalog-product-source';
+const requestPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const approvalPattern = /^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.(\d{13})\.([a-f0-9]{64})\.([a-f0-9]{64})$/u;
 const approvalLifetime = 30 * 60 * 1000;
 const hash = value => createHash('sha256').update(value).digest('hex');
-
-function text(value, limit, label, required = false, multiline = false) {
-  if (typeof value !== 'string' && value != null) throw new CatalogIntakeError(label + '格式不正确。');
-  const result = value?.trim() ?? '';
-  const invalid = multiline ? /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u : /[\x00-\x1f\x7f]/u;
-  if (result.length > limit || invalid.test(result) || !result.isWellFormed() || (required && !result)) {
-    throw new CatalogIntakeError(label + (required ? '必填，最多 ' : '最多 ') + limit + ' 个字符。');
-  }
-  return result;
-}
-
-function manualProduct(input) {
-  const name = text(input?.name, 180, '商品名称', true);
-  const brand = text(input?.brand, 120, '品牌');
-  const market = text(input?.market, 2, '站点', true);
-  const description = text(input?.description, 4000, '商品描述', false, true);
-  if (!markets.has(market)) throw new CatalogIntakeError('请选择可用的 Amazon 站点。');
-  if (!Array.isArray(input?.skus) || !input.skus.length || input.skus.length > 100) {
-    throw new CatalogIntakeError('请填写 1–100 个 SKU。');
-  }
-  const codes = new Set();
-  const skus = input.skus.map((sku, i) => {
-    const code = text(sku?.code, 80, '第 ' + (i + 1) + ' 个 SKU 编号', true);
-    if (codes.has(code)) throw new CatalogIntakeError('同一商品的 SKU 编号不能重复。');
-    codes.add(code);
-    const quantity = sku.packQuantity;
-    const packQuantity = quantity === '' || quantity == null ? null : Number(quantity);
-    if (packQuantity !== null && (!['number', 'string'].includes(typeof quantity) ||
-        !/^(?:[1-9]\d{0,2}|1000)$/u.test(String(quantity)) || !Number.isInteger(packQuantity))) {
-      throw new CatalogIntakeError('每包装数量可留空，填写时须为 1–1000 的整数。');
-    }
-    return {
-      code, name: text(sku.name, 180, 'SKU 名称') || code,
-      size: text(sku.size, 150, '规格'), color: text(sku.color, 100, '颜色'), packQuantity,
-    };
-  });
-  return { name, brand, market, description, skus };
-}
 
 async function readReceipt(db, claim) {
   const { rows: [receipt] } = await db.query(`
@@ -56,7 +21,7 @@ async function readReceipt(db, claim) {
   if (!receipt) return null;
   if (receipt.session_id !== claim.session || receipt.kind !== claim.kind ||
       receipt.payload_hash !== claim.hash || receipt.token_hash !== claim.tokenHash) {
-    throw new CatalogIntakeError('确认与当前聊天或商品资料不匹配，请重新预览。', 409);
+    throw new CatalogIntakeError('本次操作与聊天或商品资料不匹配，请重新打开后操作。', 409);
   }
   return { ...receipt.result, replay: true };
 }
@@ -69,33 +34,14 @@ async function recordReceipt(db, claim, result) {
 }
 
 async function createManualProduct(db, input, approvalId) {
-  const workspace = randomUUID();
-  const product = randomUUID();
   const task = randomUUID();
   const timestamp = new Date().toISOString();
-  // Use the same catalog lock as bundle append when allocating legacy order values.
-  await db.query(`INSERT INTO amazon_quantity.workspaces (legacy_row_order,id,name,status,created_at)
-    SELECT COALESCE(max(legacy_row_order),0)+1,$1,$2,'active',$3 FROM amazon_quantity.workspaces`, [workspace, input.name, timestamp]);
-  await db.query(`INSERT INTO amazon_quantity.products (legacy_row_order,id,workspace_id,name,brand,market,description)
-    SELECT COALESCE(max(legacy_row_order),0)+1,$1,$2,$3,$4,$5,$6 FROM amazon_quantity.products`,
-  [product, workspace, input.name, input.brand, input.market, input.description]);
-  for (const sku of input.skus) {
-    const id = randomUUID();
-    await db.query(`INSERT INTO amazon_quantity.skus (legacy_row_order,id,product_id,code,name,attributes)
-      SELECT COALESCE(max(legacy_row_order),0)+1,$1,$2,$3,$4,$5 FROM amazon_quantity.skus`,
-    [id, product, sku.code, sku.name, JSON.stringify({ size: sku.size, color: sku.color })]);
-    if (sku.packQuantity !== null) {
-      await db.query(`INSERT INTO amazon_quantity.agent_facts (sku_id,pack_quantity,revision,source) VALUES ($1,$2,1,$3)`,
-        [id, sku.packQuantity, 'Harness manual catalog intake ' + approvalId]);
-    }
-  }
+  const saved = await insertCatalogProduct(db, input, timestamp);
+  await insertCatalogSkus(db, saved.id, input.skus, approvalId);
   await db.query(`INSERT INTO amazon_quantity.tasks (id,workspace_id,kind,request,status,created_at,started_at,finished_at,summary,origin)
-    VALUES ($1,$2,'manual','聊天窗口新增商品','completed',$3,$3,$3,'新增商品及首版档案','manual')`, [task, workspace, timestamp]);
-  await createQuantityArchive(db, { workspaceId: workspace, productId: product }, approvalId, task, timestamp);
-  return {
-    id: product, workspace_id: workspace, name: input.name, brand: input.brand, market: input.market,
-    skuCodes: input.skus.map(sku => sku.code),
-  };
+    VALUES ($1,$2,'manual','聊天窗口新增商品','completed',$3,$3,$3,'新增商品及首版档案','manual')`, [task, saved.workspace_id, timestamp]);
+  await createQuantityArchive(db, { workspaceId: saved.workspace_id, productId: saved.id }, approvalId, task, timestamp);
+  return { ...saved, skuCodes: input.skus.map(sku => sku.code) };
 }
 
 export function createCatalogIntake(pool, { catalogBundle, seedSchema } = {}) {
@@ -120,23 +66,56 @@ export function createCatalogIntake(pool, { catalogBundle, seedSchema } = {}) {
     }
     return { claim };
   }
+  function mutate(signal, action) {
+    return transaction(pool, async db => {
+      // Also used by bundle append when allocating legacy order values.
+      await db.query("SELECT pg_advisory_xact_lock(hashtextextended('amazon_quantity/schema', 0))");
+      signal?.throwIfAborted();
+      const result = await action(db);
+      signal?.throwIfAborted();
+      return result;
+    });
+  }
+  function saveOnce(claim, action, signal) {
+    return mutate(signal, async db => {
+      const prior = await readReceipt(db, claim);
+      if (prior) return prior;
+      return recordReceipt(db, claim, await action(db));
+    });
+  }
   return {
     bundleEnabled,
     async manual(session, input, approval, signal) {
-      const product = manualProduct(input);
+      const product = intakeProduct(input, true);
       const digest = hash(JSON.stringify(product));
       if (approval === undefined) return preview(session, 'manual', digest, product);
       const { existing, claim } = await checkApproval(session, 'manual', digest, approval);
       if (existing) return existing;
-      return transaction(pool, async db => {
-        await db.query("SELECT pg_advisory_xact_lock(hashtextextended('amazon_quantity/schema', 0))");
-        const prior = await readReceipt(db, claim);
-        if (prior) return prior;
-        signal?.throwIfAborted();
+      return saveOnce(claim, async db => {
         const saved = await createManualProduct(db, product, claim.id);
-        signal?.throwIfAborted();
-        return recordReceipt(db, claim, { kind: 'manual', products: [saved], replay: false });
-      });
+        return { kind: 'manual', products: [saved], replay: false };
+      }, signal);
+    },
+    changeDraft(session, input, signal) {
+      const id = input.requestId;
+      if (typeof id !== 'string' || !requestPattern.test(id)) throw new CatalogIntakeError('商品操作标识无效。');
+      const create = input.action === 'create';
+      const name = intakeText(input.name, 180, '商品名称');
+      const scope = create ? null : intakeScope(input);
+      const revision = input.revision;
+      if (!create && (!Number.isSafeInteger(revision) || revision < 0)) throw new CatalogIntakeError('商品资料版本无效。');
+      const details = create ? null : intakeDraftDetails(input.details);
+      const claim = { id, session, kind: 'manual', hash: hash(JSON.stringify([input.action, name, scope, revision, details])),
+        tokenHash: hash('catalog-product-draft:' + id) };
+      return saveOnce(claim, async db => {
+        const product = create ? await createCatalogDraft(db, name) : await updateCatalogDraft(db, scope, revision, details, id);
+        return { kind: 'draft', products: [product], replay: false };
+      }, signal);
+    },
+    upload(scope, filename, bytes, signal) {
+      const target = intakeScope(scope);
+      const name = intakeText(filename, 255, '附件文件名', true);
+      return mutate(signal, db => uploadCatalogSource(db, target, name, bytes));
     },
     async bundle(session, bytes, approval, signal) {
       if (!bundleEnabled) throw new CatalogIntakeError('当前工作台未配置商品包目录。', 409);
@@ -203,17 +182,27 @@ export function catalogIntakeHandler(intake, kind) {
         const bytes = await readBody(request, maxCatalogZipBytes);
         return response(await intake.bundle(session, bytes, approval, request.signal));
       }
+      if (kind === 'source') {
+        const params = new URL(request.url).searchParams;
+        const scope = { workspace: params.get('workspace'), product: params.get('product') };
+        const bytes = await readBody(request, maxCatalogSourceBytes);
+        return response(await intake.upload(scope, params.get('name'), bytes, request.signal));
+      }
       let body;
       try { body = JSON.parse((await readBody(request, 128 * 1024)).toString('utf8')); }
       catch (error) {
         if (error instanceof CatalogIntakeError) throw error;
         throw new CatalogIntakeError('商品资料格式不正确。');
       }
-      return response(await intake.manual(sessionId(body?.session), body?.product, body?.approval, request.signal));
+      const session = sessionId(body?.session);
+      if (body.action === 'create' || body.action === 'update') return response(await intake.changeDraft(session, body, request.signal));
+      return response(await intake.manual(session, body?.product, body?.approval, request.signal));
     } catch (error) {
       if (error instanceof CatalogIntakeError) return response({ error: error.message }, error.status);
-      if (error.code === '23505') return response({ error: '商品包与现有项目、商品、SKU 或附件标识冲突，未新增商品。' }, 409);
-      return response({ error: '商品暂时无法入库。可用原预览重试，或重新上传后再确认。' }, 503);
+      if (error instanceof QuantityError) return response({ error: error.message }, 409);
+      if (error.code === '23505') return response({ error: kind === 'bundle' ?
+        '商品包与现有项目、商品、SKU 或附件标识冲突，未新增商品。' : '商品、SKU 或附件标识已存在。' }, 409);
+      return response({ error: '商品资料暂时无法保存，请重试。' }, 503);
     }
   };
 }
@@ -225,5 +214,8 @@ export function registerCatalogIntake(ctx, pool, options) {
   }));
   ctx.effect(() => ctx.connection.fetch.register({
     path: bundlePath, methods: ['POST'], requestBody: 'streaming', fetch: catalogIntakeHandler(intake, 'bundle'),
+  }));
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: sourcePath, methods: ['POST'], requestBody: 'streaming', fetch: catalogIntakeHandler(intake, 'source'),
   }));
 }

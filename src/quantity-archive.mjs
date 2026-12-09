@@ -124,20 +124,60 @@ async function readArchiveSkus(db, productId, skuId = null) {
   return rows.map(archiveSku);
 }
 
-export async function createQuantityArchive(db, { workspaceId, productId, reviewSkuIds = [] }, operationId, taskId, timestamp) {
+async function readArchiveProduct(db, workspaceId, productId) {
   const { rows: [product] } = await db.query(`
     SELECT name, brand, market, description FROM amazon_quantity.products WHERE workspace_id = $1 AND id = $2`,
   [workspaceId, productId]);
+  return product;
+}
+
+function applyIntakeChange(doc, change, product, updatedSkus, operationId, timestamp) {
+  if (change.source) {
+    doc.source_manifest ??= [];
+    doc.source_manifest.push(change.source);
+  } else {
+    const confirmation = { source: 'user', at: timestamp };
+    const fields = { ...doc.product?.field_confirmations };
+    for (const field of change.confirmed) {
+      if (product[field]) fields[field] = confirmation;
+      else delete fields[field];
+    }
+    doc.product = { ...doc.product, ...product, field_confirmations: fields };
+    for (const sku of updatedSkus) {
+      const matches = doc.skus.filter(row => row?.id === sku.id || row?.code === sku.code);
+      if (matches.length > 1 || (matches.length && matches[0].id !== sku.id)) {
+        throw new QuantityError('结构化档案中的 SKU 标识有冲突，资料未保存。');
+      }
+      const [existing] = matches;
+      const { name, size, color, attributes, pack_quantity } = sku;
+      const fields = { name, size, color, attributes, pack_quantity, manual_confirmation: confirmation };
+      if (existing) Object.assign(existing, fields);
+      else doc.skus.push({ ...sku, ...fields });
+    }
+  }
+  doc.manual_history ??= [];
+  doc.manual_history.push({ operation_id: operationId, source: 'user_request', at: timestamp,
+    modules: change.source ? ['sources'] : ['product', 'sku'] });
+}
+
+export async function createQuantityArchive(db, { workspaceId, productId, reviewSkuIds = [], intake }, operationId, taskId, timestamp) {
+  const product = await readArchiveProduct(db, workspaceId, productId);
   const skus = await readArchiveSkus(db, productId);
   for (const sku of skus) {
     if (reviewSkuIds.includes(sku.id)) sku.pack_contents_pending = true;
   }
-  const content = JSON.stringify({
-    schema: archiveFormat, product_id: productId, product, skus,
+  const doc = {
+    schema: archiveFormat, product_id: productId, product, skus: intake && !intake.source ? [] : skus,
     common_facts: [], research: [], issues: [], keyword_libraries: [],
     missing_keyword_countries: ['DE', 'ES', 'FR', 'IT', 'UK'], source_manifest: [],
-    manual_history: [{ operation_id: operationId, source: 'user_request', at: timestamp, modules: ['sku'] }],
-  });
+    manual_history: [],
+  };
+  if (intake) {
+    applyIntakeChange(doc, intake, product, skus, operationId, timestamp);
+  } else {
+    doc.manual_history.push({ operation_id: operationId, source: 'user_request', at: timestamp, modules: ['sku'] });
+  }
+  const content = JSON.stringify(doc);
   if (Buffer.byteLength(content) > maxArchiveBytes) throw new QuantityError('基础档案过大，数量未保存。');
   const artifactId = initialQuantityArchiveId(productId);
   await db.query(`
@@ -196,6 +236,27 @@ async function retainQuantityArchives(db, artifactId) {
       WHERE artifact_id = $1 AND CASE WHEN content IS JSON OBJECT THEN content::jsonb->>'schema' END = $2
       ORDER BY version DESC OFFSET 2
     )`, [artifactId, archiveFormat]);
+}
+
+export async function writeProductIntakeArchive(db, scope, operationId, taskId, timestamp, change) {
+  const { workspaceId, productId } = scope;
+  const archive = await readProductArchive(db, 'amazon_quantity', workspaceId, productId, { includeArtifactId: true });
+  const [head] = archive.versions;
+  if (!head) return createQuantityArchive(db, { ...scope, intake: change }, operationId, taskId, timestamp);
+  if (head.content === null) throw new QuantityError('产品档案过大，资料未保存。');
+  const doc = JSON.parse(head.content);
+  const product = change.source ? null : await readArchiveProduct(db, workspaceId, productId);
+  const changedIds = new Set(change.skuIds);
+  const updated = changedIds.size ? (await readArchiveSkus(db, productId)).filter(sku => changedIds.has(sku.id)) : [];
+  applyIntakeChange(doc, change, product, updated, operationId, timestamp);
+  const content = JSON.stringify(doc);
+  if (Buffer.byteLength(content) > maxArchiveBytes) throw new QuantityError('产品档案过大，资料未保存。');
+  if (change.renamed) await db.query('UPDATE amazon_quantity.artifacts SET title=$2 WHERE id=$1',
+    [archive.artifactId, product.name + ' · 产品研究档案']);
+  await db.query(`INSERT INTO amazon_quantity.artifact_versions (id, artifact_id, task_id, version, content, created_at)
+    VALUES ($1,$2,$3,(SELECT MAX(version)+1 FROM amazon_quantity.artifact_versions WHERE artifact_id=$2),$4,$5)`,
+  [randomUUID(), archive.artifactId, taskId, content, timestamp]);
+  await retainQuantityArchives(db, archive.artifactId);
 }
 
 export async function writeQuantityGroupArchive(db, { workspaceId, productId, skuIds, quantity }, operationId, taskId, timestamp) {

@@ -5,6 +5,17 @@ import { dirname, join } from 'node:path';
 const maxBytes = 20 * 1024 * 1024;
 const metadata = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
 
+export function catalogAttachmentResponse(asset, bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length !== Number(asset.size) || bytes.length > maxBytes ||
+      createHash('sha256').update(bytes).digest('hex') !== asset.checksum) {
+    throw new Error('Attachment checksum or size mismatch.');
+  }
+  const name = (asset.filename.replace(/[\\/\x00-\x1f\x7f]/g, '_').trim() || 'attachment').slice(0, 255);
+  const encoded = encodeURIComponent(name.toWellFormed()).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16));
+  return new Response(bytes, { headers: { ...metadata, 'content-type': 'application/octet-stream',
+    'content-disposition': "attachment; filename*=UTF-8''" + encoded } });
+}
+
 export async function openMigratedAttachments(bundle, snapshotSha) {
   const manifest = JSON.parse(await readFile(join(bundle, 'manifest.json'), 'utf8'));
   if (manifest.format !== 1 || manifest.schemaVersion !== 5 || !/^[a-f0-9]{64}$/.test(snapshotSha ?? '')
@@ -45,13 +56,7 @@ export async function openMigratedAttachments(bundle, snapshotSha) {
     } finally {
       await handle.close();
     }
-    if (createHash('sha256').update(bytes).digest('hex') !== asset.checksum) {
-      throw new Error('Attachment checksum mismatch.');
-    }
-    const name = (asset.filename.replace(/[\\/\x00-\x1f\x7f]/g, '_').trim() || 'attachment').slice(0, 255);
-    const encoded = encodeURIComponent(name.toWellFormed()).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16));
-    return new Response(bytes, { headers: { ...metadata, 'content-type': 'application/octet-stream',
-      'content-disposition': "attachment; filename*=UTF-8''" + encoded } });
+    return catalogAttachmentResponse(asset, bytes);
   };
 }
 

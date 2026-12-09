@@ -1,7 +1,7 @@
 import { openPostgres, transaction } from './postgres-products.mjs';
 import { quantitySchema } from './quantity-rehearsal.mjs';
 import { QuantityError, readProductArchive } from './quantity-archive.mjs';
-import { attachmentHandler, openMigratedAttachments } from './migrated-attachments.mjs';
+import { attachmentHandler, catalogAttachmentResponse, openMigratedAttachments } from './migrated-attachments.mjs';
 
 const catalogPath = '/api/commerce/migrated-products';
 const archivePath = '/api/commerce/migrated-product-archive';
@@ -12,6 +12,7 @@ export function createMigratedCatalog(pool, schemaName, { attachments = false } 
     throw new Error('AMAZON_LEGACY_SCHEMA must name a verified migration stage.');
   }
   const schema = `"${schemaName}"`;
+  const writable = schemaName === quantitySchema;
   const visible = (kind, column) => `NOT EXISTS (
     SELECT 1 FROM ${schema}.management_trash deleted WHERE deleted.kind = '${kind}' AND deleted.entity_id = ${column})`;
   const productFrom = `FROM ${schema}.products p JOIN ${schema}.workspaces w ON w.id = p.workspace_id`;
@@ -19,7 +20,7 @@ export function createMigratedCatalog(pool, schemaName, { attachments = false } 
   const activeProduct = `${productFrom} WHERE ${active}`;
   return {
     async attachment(workspaceId, productId, assetId) {
-      const { rows: [asset] } = await pool.query(`SELECT a.filename, a.size, a.checksum, a.storage_ref
+      const { rows: [asset] } = await pool.query(`SELECT a.id, a.filename, a.size, a.checksum, a.storage_ref
         ${productFrom} JOIN ${schema}.assets a ON a.workspace_id = w.id
         WHERE ${active} AND w.id = $1 AND p.id = $2 AND a.id = $3 AND ${visible('asset', 'a.id')}`,
       [workspaceId, productId, assetId]);
@@ -39,11 +40,12 @@ export function createMigratedCatalog(pool, schemaName, { attachments = false } 
         SELECT p.id, p.workspace_id, p.name, p.brand, p.market, w.name AS workspace_name
         ${activeProduct} ORDER BY p.legacy_row_order LIMIT 51 OFFSET $1`, [offset]);
       return { products: rows.slice(0, 50), nextOffset: rows.length > 50 ? offset + 50 : null,
-        quantityEditing: schemaName === quantitySchema, ...(schemaName === quantitySchema && { catalogIntake: true }) };
+        quantityEditing: writable, ...(writable && { catalogIntake: true }) };
     },
     async detail(workspaceId, productId) {
       const { rows: [product] } = await pool.query(`
         SELECT p.id, p.workspace_id, p.name, p.brand, p.market, p.description, w.name AS workspace_name
+          ${writable ? ', (SELECT d.revision FROM amazon_quantity.catalog_product_drafts d WHERE d.product_id=p.id) AS intake_revision' : ''}
         ${activeProduct} AND w.id = $1 AND p.id = $2`, [workspaceId, productId]);
       if (!product) return null;
       const [skuList, sourceList] = await Promise.all([
@@ -56,8 +58,9 @@ export function createMigratedCatalog(pool, schemaName, { attachments = false } 
           FROM ${schema}.assets a WHERE a.workspace_id = $1 AND ${visible('asset', 'a.id')}
           ORDER BY a.created_at DESC, a.legacy_row_order DESC LIMIT 101`, [workspaceId]),
       ]);
+      const canDownload = attachments || product.intake_revision != null;
       return { product, skus: skuList.rows.slice(0, 100), sources: sourceList.rows.slice(0, 100),
-        truncated: skuList.rows.length > 100 || sourceList.rows.length > 100, ...(attachments && { attachments: true }) };
+        truncated: skuList.rows.length > 100 || sourceList.rows.length > 100, ...(canDownload && { attachments: true }) };
     },
   };
 }
@@ -114,13 +117,18 @@ export async function registerMigratedCatalog(ctx, rehearsalPool) {
   }
   const activeSchema = rehearsalPool ? quantitySchema : schemaName;
   const bundle = process.env.AMAZON_LEGACY_BUNDLE_DIR;
-  const baseCatalog = createMigratedCatalog(pool, activeSchema);
-  let download;
+  let downloadLegacy;
   if (bundle) {
     const { rows: [marker] } = await pool.query(`SELECT sha256 FROM "${activeSchema}".import_source`);
-    download = await openMigratedAttachments(bundle, marker?.sha256);
+    downloadLegacy = await openMigratedAttachments(bundle, marker?.sha256);
   }
-  const catalog = download ? createMigratedCatalog(pool, activeSchema, { attachments: true }) : baseCatalog;
+  const download = rehearsalPool ? async asset => {
+    const { rows: [upload] } = await pool.query('SELECT content FROM amazon_quantity.catalog_source_uploads WHERE asset_id=$1', [asset.id]);
+    if (upload) return catalogAttachmentResponse(asset, upload.content);
+    if (downloadLegacy) return downloadLegacy(asset);
+    throw new Error('No attachment storage configured for this asset.');
+  } : downloadLegacy;
+  const catalog = createMigratedCatalog(pool, activeSchema, { attachments: !!downloadLegacy });
   ctx.effect(() => ctx.connection.fetch.register({
     path: catalogPath, methods: ['GET'], requestBody: 'buffered', fetch: catalogHandler(catalog),
   }));

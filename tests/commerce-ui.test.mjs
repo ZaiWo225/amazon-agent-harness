@@ -129,7 +129,7 @@ test('workflow exposes five sites and keeps historical Listing review separate f
   const workflow = registrations.find(item => item.entry.name === 'conversation.header.leading');
   const source = snapshot => ({ getSnapshot: () => snapshot, subscribe: () => {} });
   const renderChat = ({ blank, task } = {}) => {
-    states = [{ board: {}, editor: {}, sidebar: {} }, [product], { product, skus: [sku] }, '', null, 0, 'test'];
+    states = [{ board: {}, editor: {}, sidebar: {} }, [product], { product, skus: [sku] }, 0, '', null, 0, 'test'];
     return workflow.component({ getChats: () => ({ test: { product, task } }),
       subscribe: () => {}, onSelect: () => {}, sessionList: source({ byId: { test: { blank } } }),
       workspaceList: source({ archivedSessionIds: [] }) });
