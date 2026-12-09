@@ -97,9 +97,12 @@ test('native panel pairs navigation and opens a workspace chat only after the ta
   assert.equal(dock.component(dock.entry.inject('sku-chat')).children[2].children[0], 'Project / Product / SKU TARGET');
   assert.equal(dock.component(dock.entry.inject('another-chat')), null);
   states.push({ sessionId: 'created-chat', catalogProduct: { name: 'New product', url: '/?amazonWorkspace=project&amazonProduct=product' } });
-  const created = dock.component(dock.entry.inject('created-chat')).children[0];
-  assert.equal(created.props['aria-label'], '对话入库商品');
-  created.children[2].props.onClick({ preventDefault() {} });
+  const productContext = dock.component(dock.entry.inject('created-chat'));
+  assert.equal(productContext.props.className, 'amazon-product-context');
+  const created = productContext.children[0];
+  assert.equal(created.props['aria-label'], '打开产品库商品');
+  assert.equal(created.props['aria-description'], '对话入库商品，New product');
+  created.props.onClick({ preventDefault() {} });
   assert.equal(selected, 'amazon-data');
   assert.deepEqual(JSON.parse(JSON.stringify(panel.entry.inject().initialProduct)), { workspace_id: 'project', id: 'product' });
 });
@@ -186,8 +189,9 @@ test('workflow exposes five sites and keeps historical Listing review separate f
   assert.equal(completed.children.find(child => child.props?.className === 'amazon-flow-state').children[0], '已完成');
   const draft = listingCard({ ...stage, status: 'approved', pendingDraft: true });
   assert.equal(draft.props['data-status'], 'draft');
-  assert.equal(draft.children.find(child => child.props?.className === 'amazon-flow-state').children[0], '待保存');
+  assert.equal(draft.children.some(child => child?.props?.className === 'amazon-flow-state'), false);
   assert.equal(draft.props['aria-label'], '整款 Listing，待保存草稿');
+  assert.equal(draft.props.title, '整款 Listing · 待保存草稿');
 });
 
 test('demo asset has a static restricted route, explicit sample notice and valid script; disposal unregisters it', async () => {

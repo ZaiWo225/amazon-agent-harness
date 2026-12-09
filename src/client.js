@@ -130,20 +130,25 @@ window.__ModuleLoader__.load({
       if (!scope || scope.sessionId !== sessionId) return null;
       function productLink(name, url, label) {
         if (!url?.startsWith('/?amazonWorkspace=')) return null;
-        return h('p', { 'aria-label': label, style: { margin: '0 0 8px', padding: '6px 10px', fontSize: 12 } },
-          name, ' · ', h('a', { href: url, onClick: event => {
+        return h('a', { className: 'amazon-product-context-link', href: url, 'aria-label': '打开产品库商品',
+          'aria-description': label + '，' + name, title: '打开产品库商品 · ' + name,
+          onClick: event => {
             event.preventDefault();
             onOpenProduct(url);
-          },
-            style: { color: '#255b49', textDecoration: 'underline' } }, '打开产品库商品'));
+          } },
+          h(DataIcon), h('span', { className: 'amazon-product-context-action' }, '产品库'),
+          h('span', { className: 'amazon-product-context-name' }, name),
+          h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, fill: 'none', stroke: 'currentColor',
+            strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+          h('path', { d: 'm6 4 4 4-4 4' })));
       }
-      return h(React.Fragment, null,
-        scope.catalogProduct && productLink(scope.catalogProduct.name, scope.catalogProduct.url, '对话入库商品'),
-        scope.productUrl !== scope.catalogProduct?.url && productLink(scope.productName, scope.productUrl, '当前对话商品'),
-        scope.skuCode && h('p', {
-        role: 'status', 'aria-label': '当前对话 SKU',
-        style: { margin: '0 0 8px', padding: '6px 10px', fontSize: 12, color: '#326957', overflowWrap: 'anywhere' },
-      }, [scope.workspaceName, scope.productName, `SKU ${scope.skuCode}`].join(' / ')));
+      const intake = productLink(scope.catalogProduct?.name, scope.catalogProduct?.url, '对话入库商品');
+      const current = scope.productUrl !== scope.catalogProduct?.url && productLink(scope.productName, scope.productUrl, '当前对话商品');
+      const skuLabel = scope.skuCode && [scope.workspaceName, scope.productName, `SKU ${scope.skuCode}`].join(' / ');
+      if (!intake && !current && !skuLabel) return null;
+      return h('div', { className: 'amazon-product-context' }, intake, current,
+        skuLabel && h('p', { className: 'amazon-product-context-sku', role: 'status', 'aria-label': '当前对话 SKU',
+          title: skuLabel }, skuLabel));
     }
     function catalogTable(columns, rows, key) {
       const headers = columns.map(([label]) => h('th', { key: label, scope: 'col', style: cellStyle }, label));
@@ -891,12 +896,26 @@ window.__ModuleLoader__.load({
       .amazon-chat-flow-host,.amazon-chat-task-host{flex:none;min-width:0}
       .amazon-chat-flow-host,.amazon-chat-task-host{container-type:inline-size}
       [data-conversation-content]>.amazon-chat-flow-host{
-        position:absolute;inset:15px 18px auto auto;width:76px;z-index:2;pointer-events:none}
-      .amazon-flow,.amazon-chat-task-host{--flow-ink:light-dark(#26312a,#efefe9);--flow-muted:light-dark(#59645a,#bac0b6);
+        position:absolute;inset-block-start:22px;inset-inline-end:17px;width:64px;z-index:2;pointer-events:none}
+      .amazon-flow,.amazon-chat-task-host,.amazon-product-context{--flow-ink:light-dark(#26312a,#efefe9);--flow-muted:light-dark(#59645a,#bac0b6);
         --flow-line:light-dark(#dfd8ce,#474b42);--flow-surface:light-dark(#faf7f1,#2c2e29);
         --flow-accent:light-dark(#34523e,#a3d5b2);--flow-tint:light-dark(#e4ece3,#293b2b);
         --flow-amber:light-dark(#784617,#f4bd84);color:var(--flow-ink);
         font-family:Inter,"Segoe UI","Microsoft YaHei UI",sans-serif}
+      .amazon-product-context{
+        box-sizing:border-box;width:min(calc(100% - 2 * var(--dsh-composer-side-clearance,16px)),var(--dsh-composer-card-max-width,820px));
+        margin-inline:auto;display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0}
+      .amazon-product-context-link,.amazon-product-context-sku{
+        margin:0;box-sizing:border-box;max-width:100%;min-width:0;min-height:28px;padding:3px 9px;border-radius:8px;
+        border:1px solid var(--flow-line);background:var(--flow-surface);font-size:12px;line-height:18px;color:var(--flow-accent)}
+      .amazon-product-context-link{
+        display:inline-flex;align-items:center;gap:7px;text-decoration:none;transition:background-color 160ms ease,border-color 160ms ease}
+      .amazon-product-context-link:hover{background:var(--flow-tint);border-color:light-dark(#acbbac,#608369)}
+      .amazon-product-context-link:focus-visible{outline:2px solid var(--flow-accent);outline-offset:2px}
+      .amazon-product-context-link>svg{flex:none;width:14px;height:14px}
+      .amazon-product-context-link>svg:last-child{width:12px;height:12px}
+      .amazon-product-context-action{flex:none;font-weight:600}
+      .amazon-product-context-name,.amazon-product-context-sku{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--flow-muted)}
       .amazon-flow{margin:0 auto;padding:12px 12px 16px;max-width:844px;box-sizing:border-box}
       [data-conversation-content]>.amazon-chat-flow-host .amazon-flow{padding:0;margin:0}
       .amazon-chat-task-host:not(:empty){width:min(calc(100% - 28px),820px);margin:12px auto;box-sizing:border-box}
@@ -968,15 +987,27 @@ window.__ModuleLoader__.load({
       .amazon-review p{margin:0 0 8px}
       .amazon-review textarea{display:block;margin:4px 0 10px;width:100%;box-sizing:border-box}
       .amazon-review-actions{justify-content:flex-start}
-      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:15px}
-      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node{width:100%;gap:3px;padding:5px 4px;
-        border:1px solid var(--flow-line);border-radius:50%;corner-shape:round;pointer-events:auto}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-cards{display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;gap:9px}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node{
+        position:relative;width:42px;gap:0;padding:0;margin-block-end:16px;border:1px solid var(--flow-line);
+        border-radius:50%;corner-shape:round;box-shadow:none;pointer-events:auto;overflow:visible}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node:disabled .amazon-flow-icon{color:var(--flow-muted)}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node:hover:not(:disabled),
       [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node[aria-pressed="true"]{
-        border-color:light-dark(#6b7f6e,#b7baad)}
+        background:light-dark(#eeeae0,#373c32);border-color:light-dark(#8b9d8d,#9eae9f)}
       [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node[data-status="approved"]{
-        border-color:light-dark(#a7b8a7,#608369)}
-      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node strong{font-size:12px;line-height:1.1}
-      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node :is(small,.amazon-flow-icon){display:none}
+        margin-block-end:27px;background:var(--flow-tint);border-color:light-dark(#a7b8a7,#608369)}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node:is([data-status="draft"],[data-status="review"],[data-status="stale"],[data-status="returned"])::after{
+        content:'';position:absolute;inset:1px 1px auto auto;width:6px;height:6px;background:var(--flow-amber);
+        border:1px solid var(--flow-surface);border-radius:50%}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-icon{width:18px;height:18px;margin:0}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node :is(strong,.amazon-flow-state){
+        position:absolute;inset-block-start:calc(100% + 3px);left:50%;transform:translateX(-50%);
+        white-space:nowrap;font-size:11px;font-weight:550;line-height:13px;color:var(--flow-muted)}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node[aria-pressed="true"] strong{color:var(--flow-accent);font-weight:650}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node :is(small,.amazon-flow-state){display:none}
+      [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node[data-status="approved"] .amazon-flow-state{
+        display:block;inset-block-start:calc(100% + 15px);font-size:10px;color:var(--flow-accent)}
       .amazon-task-chats{display:grid;gap:4px;padding:9px 8px;border-bottom:1px solid #d7e2d9;max-height:30vh;overflow:auto}
       .amazon-task-chats h2{font-size:12px;margin:0;color:var(--dsw-alias-label-secondary)}
       .amazon-task-chats button{min-width:0;text-align:left;padding:5px 8px;
@@ -992,13 +1023,21 @@ window.__ModuleLoader__.load({
         .amazon-flow-node small{font-size:11px}
         .amazon-flow-icon{width:19px;height:19px;margin-bottom:0}
       }
-      @container amazon-chat (max-width:700px){
-        [data-conversation-content]>.amazon-chat-flow-host{width:54px;inset:10px 12px auto auto}
-        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-cards{gap:7px}
+      @container amazon-chat (max-width:760px){
+        [data-conversation-content]>[data-conversation-scroll]:has(~.amazon-chat-flow-host:not(:empty)){
+          margin-block-start:var(--amazon-flow-clearance,76px);scroll-padding-block-start:0}
+        [data-conversation-content]>[data-conversation-scroll]:has(~.amazon-chat-flow-host:not(:empty))::before{display:none}
+        [data-conversation-content]>.amazon-chat-flow-host{width:min(252px,calc(100% - 20px));inset-block-start:12px;inset-inline-end:10px}
+        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-cards{
+          grid-template-columns:repeat(5,minmax(0,1fr));align-items:start;gap:4px}
+        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node{width:38px}
         [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-node strong{font-size:10px}
-        [data-conversation-content]>.amazon-chat-flow-host .amazon-flow-state{font-size:9px}
       }
-      @media(prefers-reduced-motion:reduce){.amazon-flow-node{transition:none}}
+      @container amazon-chat (760px < width <= 1010px){
+        [data-conversation-content]>[data-conversation-scroll]:has(~.amazon-chat-flow-host:not(:empty))>.amazon-chat-task-host:not(:empty){
+          max-width:calc(100% - 102px);margin-inline-start:14px;margin-inline-end:auto}
+      }
+      @media(prefers-reduced-motion:reduce){.amazon-flow-node,.amazon-product-context-link{transition:none}}
     `;
     function WorkflowTasks({ stages, active, onSelect, disabled, compact, emptyStatus = '读取中' }) {
       return h('nav', { className: 'amazon-flow-tasks', 'aria-label': '站点任务' },
@@ -1007,10 +1046,6 @@ window.__ModuleLoader__.load({
           const status = stage?.pendingDraft ? 'draft' : stage?.status;
           const waiting = status === 'locked' && stage.missing?.length ? '待' + stage.missing.join('、') : null;
           const fullStatus = waiting ?? cardStatus[status] ?? emptyStatus;
-          const shortStatus = {
-            review: '待检验', draft: '待保存', stale: '需重生成',
-            locked: waiting ? (id === 'images' ? '待 Listing' : '待词库') : cardStatus.locked,
-          };
           return h('button', { key: id, type: 'button', className: 'amazon-flow-node', 'aria-pressed': active === id,
             'data-stage': id, 'data-status': status,
             title: compact ? productWorkflows[id][0] + ' · ' + fullStatus : undefined,
@@ -1020,9 +1055,9 @@ window.__ModuleLoader__.load({
           h('svg', { className: 'amazon-flow-icon', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
             strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
           h('path', { d: flowIcons[id] })),
-          h('strong', null, productWorkflows[id][0]),
-          h('small', null, flowInput[id]),
-          h('span', { className: 'amazon-flow-state' }, compact ? shortStatus[status] ?? fullStatus : fullStatus));
+          h('strong', null, compact && id === 'listing' ? 'Listing' : productWorkflows[id][0]),
+          !compact && h('small', null, flowInput[id]),
+          (!compact || status === 'approved') && h('span', { className: 'amazon-flow-state' }, fullStatus));
         })));
     }
 
@@ -1532,7 +1567,7 @@ window.__ModuleLoader__.load({
         let anchoredBody;
         let movement = [];
         const updateClearance = () => {
-          if (anchoredBody) anchoredBody.style.setProperty('--amazon-flow-clearance', (board.offsetHeight + 16) + 'px');
+          if (anchoredBody) anchoredBody.style.setProperty('--amazon-flow-clearance', (board.offsetHeight + 24) + 'px');
         };
         const resize = new ResizeObserver(updateClearance);
         function place() {
