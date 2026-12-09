@@ -94,6 +94,69 @@ test('native panel pairs navigation and opens a workspace chat only after the ta
   assert.deepEqual(JSON.parse(JSON.stringify(panel.entry.inject().initialProduct)), { workspace_id: 'project', id: 'product' });
 });
 
+test('workflow exposes five sites and keeps historical Listing review separate from the current version', () => {
+  let plugin;
+  const registrations = [];
+  let states = [];
+  const React = {
+    Fragment: Symbol('Fragment'),
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState: initial => [states.length ? states.shift() : initial, () => {}],
+    useSyncExternalStore: (_subscribe, get) => get(),
+    useRef: current => ({ current }),
+    useLayoutEffect: () => {},
+    useEffect: () => {},
+  };
+  vm.runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {
+    URLSearchParams,
+    window: { __ModuleLoader__: { load: ({ factory }) => {
+      plugin = factory(name => name === 'react-dom' ? { createPortal: node => node } : React);
+    } } },
+  });
+  plugin.apply({
+    slots: { inject: (_name, callback) => callback(), register: (entry, component) => { registrations.push({ entry, component }); } },
+    effect: () => {},
+    on: () => {},
+  });
+  const product = { workspace_id: 'project', id: 'product', name: 'Fixture' };
+  const sku = { id: 'child', code: 'FIXTURE' };
+  const workflow = registrations.find(item => item.entry.name === 'conversation.header.leading');
+  states = [{}, [product], { product, skus: [sku] }, '', null, 0];
+  const chat = workflow.component({ currentProduct: () => product, subscribe: () => {}, onSelect: () => {} });
+  const children = function* renderNodes(node) {
+    if (Array.isArray(node)) {
+      for (const child of node) yield* renderNodes(child);
+    } else if (node?.type) {
+      yield node;
+      yield* renderNodes(node.children);
+    }
+  };
+  const productWorkflow = [...children(chat)].find(node => node.type?.name === 'ProductWorkflow');
+  assert.ok(productWorkflow);
+  const scope = 'workspace=project&product=product&country=FR';
+  const stage = { id: 'listing', status: 'review', fingerprint: 'fixture-fingerprint' };
+  const versions = { current: { version: 'current' }, previous: { version: 'previous' } };
+  const render = (view, versionSite) => {
+    states = [
+      'FR', 'child', 'listing', true,
+      { path: '/api/commerce/workflow-review?' + scope + '&sku=child', data: { stages: { listing: stage } } },
+      { path: '/api/commerce/product-listings?' + scope.replace('FR', versionSite), data: versions },
+      { kind: view, sequence: 1 }, view, [], '', '', false, 0,
+    ];
+    return [...children(productWorkflow.type(productWorkflow.props))];
+  };
+  const history = render('previous', 'FR');
+  assert.deepEqual(history.filter(node => node.props?.['data-market']).map(node => node.props['data-market']),
+    ['UK', 'DE', 'FR', 'IT', 'ES']);
+  assert.equal(history.find(node => node.type?.name === 'ListingEditor').props.initialVersion, 'previous');
+  assert.equal(history.some(node => node.type?.name === 'WorkflowReview'), false);
+  const rail = history.find(node => node.type?.name === 'ListingVersions');
+  const previous = [...children(rail.type(rail.props))].find(node => node.props?.['data-listing-version'] === 'previous');
+  assert.equal(previous.props['aria-pressed'], true);
+  assert.equal(render('current', 'FR').some(node => node.type?.name === 'WorkflowReview'), true);
+  assert.equal(render('current', 'UK').find(node => node.type?.name === 'ListingVersions').props.snapshot, null);
+});
+
 test('demo asset has a static restricted route, explicit sample notice and valid script; disposal unregisters it', async () => {
   let route, api, disposed = false;
   const cleanups = [];

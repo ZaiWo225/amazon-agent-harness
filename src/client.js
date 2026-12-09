@@ -61,6 +61,7 @@ window.__ModuleLoader__.load({
     const workflowScope = (product, country, sku) => ({
       workspace: product.workspace_id, product: product.id, country, ...(sku && { sku: sku.id }),
     });
+    const productListingsPath = scope => '/api/commerce/product-listings?' + new URLSearchParams(scope);
     const cellStyle = { padding: '10px 12px', borderBottom: '1px solid #e6e9e6', textAlign: 'left', overflowWrap: 'anywhere' };
     function QuantityScope({ sessionId, onOpenProduct }) {
       const [scope, setScope] = React.useState(null);
@@ -330,11 +331,11 @@ window.__ModuleLoader__.load({
       throw new Error(error?.error || '无法读取商品资料，请刷新登录后重试。');
     }
 
-    function ListingEditor({ product, skus, country, allowed, onChange }) {
+    function ListingEditor({ product, skus, country, allowed, onChange, initialVersion, onVersions, onView }) {
       const scope = workflowScope(product, country);
       const family = skus.length > 1;
       const query = '?' + new URLSearchParams(scope);
-      const path = '/api/commerce/product-listings' + query;
+      const path = productListingsPath(scope);
       const [versions, setVersions] = React.useState(null);
       const [context, setContext] = React.useState(null);
       const [entry, setEntry] = React.useState(null);
@@ -353,6 +354,8 @@ window.__ModuleLoader__.load({
         setEntry(value);
         setVariant(value?.document.variants[0] ?? null);
         setEarlier(previous);
+        const viewedVersion = previous ? 'previous' : value?.version ? 'current' : 'candidate';
+        onView(value ? viewedVersion : null);
         setHtml('');
       }
       React.useEffect(() => {
@@ -364,9 +367,12 @@ window.__ModuleLoader__.load({
           if (stored.status === 'fulfilled') {
             const state = stored.value;
             setVersions(state);
-            select(state.candidate ?? state.current);
+            onVersions({ data: state });
+            const requested = state[initialVersion];
+            select(requested ?? state.candidate ?? state.current, initialVersion === 'previous' && !!requested);
           } else {
             setError(stored.reason.message);
+            onVersions({ error: stored.reason.message });
             return;
           }
           if (facts.status === 'fulfilled') setContext(facts.value);
@@ -375,7 +381,7 @@ window.__ModuleLoader__.load({
           if (!controller.signal.aborted) setBusy(false);
         });
         return () => controller.abort();
-      }, [path]);
+      }, [path, initialVersion]);
 
       async function perform(action) {
         const signal = lifetime.current;
@@ -387,7 +393,9 @@ window.__ModuleLoader__.load({
             setGenerating(true);
             const draft = await commerceRequest('/api/commerce/listing-generate', { ...scope, unbranded }, signal);
             if (signal.aborted) return;
-            setVersions({ ...versions, candidate: draft });
+            const next = { ...versions, candidate: draft };
+            setVersions(next);
+            onVersions({ data: next });
             onChange();
             select(draft);
             setMessage(family ? '已生成父体与各子体的待审草稿。' : '已生成待审草稿。');
@@ -416,7 +424,9 @@ window.__ModuleLoader__.load({
             } else {
               const previous = result.version === versions.current?.version ? versions.previous : versions.current;
               const candidate = versions.candidate?.generationId === result.generationId ? null : versions.candidate;
-              setVersions({ current: result, previous, candidate });
+              const next = { current: result, previous, candidate };
+              setVersions(next);
+              onVersions({ data: next });
               select(result);
               setMessage('Listing 已保存。');
               onChange();
@@ -448,18 +458,13 @@ window.__ModuleLoader__.load({
       const evidence = entry?.evidence;
       const referenceFieldNames = { title: '主标题', highlights: '亮点段', description: '商品描述' };
       return h('div', { style: { maxWidth: 760, display: 'grid', gap: 12 } },
-        missingBrand && h('label', null, h('input', { type: 'checkbox', checked: unbranded, disabled: busy,
+        !earlier && missingBrand && h('label', null, h('input', { type: 'checkbox', checked: unbranded, disabled: busy,
           onChange: event => setUnbranded(event.target.checked) }), '已确认无品牌，允许按无品牌写作'),
         family && h('p', { style: { margin: 0 } }, '这套文案包含父体及 ' + skus.length + ' 个子体。'),
-        h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+        !earlier && h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
           h('button', { type: 'button', className: 'amazon-action amazon-action--primary', 'aria-busy': generating,
             onClick: () => perform('generate'), disabled: !allowed || busy || !context || (missingBrand && !unbranded) || skus.length > 12 },
-          generating ? '正在生成 Listing…' : family ? '生成整款 Listing' : '生成 Listing 草稿'),
-          versions?.candidate && entry?.generationId !== versions.candidate.generationId &&
-            action('打开待审草稿', () => select(versions.candidate)),
-          versions?.current && entry?.version !== versions.current.version &&
-            action('打开当前版', () => select(versions.current)),
-          versions?.previous && !earlier && action('打开上一版', () => select(versions.previous, true))),
+          generating ? '正在生成 Listing…' : family ? '生成整款 Listing' : '生成 Listing 草稿')),
         busy && h('p', { role: 'status' }, generating ? '请保持页面打开，生成完成后可预览和保存。' : '正在处理 Listing…'),
         skus.length > 12 && h('p', null, '当前整款生成最多支持 12 个子体。'),
         error && h('p', { role: 'alert' }, error),
@@ -469,7 +474,8 @@ window.__ModuleLoader__.load({
           style: { width: '100%', minHeight: 530, border: '1px solid #d2ddd4', borderRadius: 6 } }),
         variant && h('div', { style: { display: 'grid', gap: 10 } },
           h('h3', null, earlier ? '上一版 Listing' : entry.version ? '已保存 Listing' : '待审 Listing 草稿'),
-          entry.document.parent && h('p', null, '下方可调整首个子体 ' + variant.sku + ' 的文案。整款预览可审阅和复制全部文案。'),
+          entry.document.parent && h('p', null,
+            (earlier ? '下方显示首个子体 ' : '下方可调整首个子体 ') + variant.sku + ' 的文案。整款预览可审阅和复制全部文案。'),
           field('主标题', variant.titlePart1, value => update('titlePart1', value)),
           field('亮点段', variant.titlePart2, value => update('titlePart2', value)),
           ...variant.bullets.map((bullet, index) => field('卖点 ' + (index + 1), bullet.text,
@@ -710,7 +716,7 @@ window.__ModuleLoader__.load({
       },
       images: {
         path: 'image-plan', label: '图片规划', optionsKey: 'galleryCount', optionLabel: '副图数量',
-        initial: 4, choices: Array.from({ length: 8 }, (_, index) => [index + 1, String(index + 1)]), View: ImagePlanReport,
+        initial: 6, choices: Array.from({ length: 8 }, (_, index) => [index + 1, String(index + 1)]), View: ImagePlanReport,
       },
     };
     function SavedReportEditor({ product, sku, country, workflow, allowed, onChange }) {
@@ -797,7 +803,12 @@ window.__ModuleLoader__.load({
       images: ['图片规划', SavedReportEditor],
     };
     const flowStages = ['keywords', 'competitors', 'listing', 'advertising', 'images'];
-    const flowInput = { keywords: '导入 .md', competitors: '上传 .xlsx', listing: '整款商品', advertising: '整款商品', images: '主副图与 A+' };
+    const workflowCountries = { UK: '英国', DE: '德国', FR: '法国', IT: '意大利', ES: '西班牙' };
+    const workflowGroups = [
+      ['资料准备 · 可并行', ['keywords', 'competitors']],
+      ['商品文案', ['listing']],
+      ['广告与图片 · 可并行', ['advertising', 'images']],
+    ];
     const flowStatus = {
       ready: '待产出', review: '待人工检验', approved: '已通过', returned: '待修改',
       locked: '待解锁', stale: '需重新生成',
@@ -810,51 +821,123 @@ window.__ModuleLoader__.load({
       images: '核对所选 SKU 的卖点、画面表达、张数及合规要求。',
     };
     const flowCss = `
-      .amazon-chat-flow-host{flex:none;width:100%;min-width:0;z-index:1}
-      .amazon-flow{--ink:#17332e;--line:#c6d8d1;--mint:#eaf5ef;--gold:#8a4f1f;--paper:#f8faf8;
-        color:var(--ink);margin:8px auto 0;padding:0 24px 10px;max-width:1340px;box-sizing:border-box}
+      .amazon-chat-flow-host{flex:none;width:100%;min-width:0}
+      .amazon-flow{--flow-ink:#212822;--flow-muted:#586057;--flow-line:#dce1d7;--flow-paper:#f7f6f2;
+        --flow-accent:#235746;--flow-tint:#ecf2e9;--flow-amber:#784617;color:var(--flow-ink);
+        container:amazon-flow / inline-size;margin:8px auto 0;padding:0 18px 12px;max-width:1340px;box-sizing:border-box}
+      .amazon-flow [hidden]{display:none!important}
+      .amazon-flow-shell{padding:12px;background:var(--flow-paper);border:1px solid var(--flow-line);border-radius:11px}
       .amazon-flow-header,.amazon-review-actions,.amazon-flow-file{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-      .amazon-flow-header{margin-bottom:10px;font-size:13px}
-      .amazon-flow-header h2{margin:0 auto 0 0;font-size:15px;font-weight:650}
-      .amazon-flow-header select,.amazon-flow-editor select{margin-left:6px;color:inherit;background:#fff;border:1px solid var(--line);padding:6px;border-radius:5px}
-      .amazon-flow-header select{max-width:min(340px,48vw)}
-      .amazon-flow-phases{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
-      .amazon-flow-node{display:grid;min-width:0;min-height:78px;text-align:left;align-content:center;
-        gap:4px;padding:10px 12px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:9px;
-        font:inherit;cursor:pointer;transition:background-color 120ms ease,transform 120ms ease,box-shadow 120ms ease}
-      .amazon-flow-node:hover,.amazon-flow-node[aria-expanded="true"]{border-color:#287554;background:var(--mint)}
-      .amazon-flow-node:active:not(:disabled){transform:translateY(2px);box-shadow:inset 0 2px 4px #20463740}
-      .amazon-flow-node:disabled{cursor:default}
-      .amazon-flow-node:focus-visible{outline:2px solid #287554;outline-offset:2px}
-      .amazon-flow-node small{white-space:nowrap;color:#52675f;font-size:11px}
-      .amazon-flow-node strong{font-size:14px}
-      .amazon-flow-node[data-status="locked"]{background:#f6f7f6;color:#56645f}
-      .amazon-flow-node[data-status="approved"] small{color:#226344;font-weight:700}
+      .amazon-flow-header{font-size:13px}
+      .amazon-flow-title{min-width:0;margin-right:auto}
+      .amazon-flow-title h2{margin:0;font-size:17px;font-weight:650;overflow-wrap:anywhere}
+      .amazon-flow-caption,.amazon-flow-market-label{color:var(--flow-muted);font-size:12px}
+      .amazon-flow-header select,.amazon-flow-editor select{margin-left:6px;color:inherit;background:#fff;
+        border:1px solid #c7cec4;padding:6px;border-radius:6px;max-width:100%}
+      .amazon-flow-header select{max-width:min(270px,54vw)}
+      .amazon-flow-markets{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:10px 0}
+      .amazon-flow-market-label{margin-right:3px}
+      .amazon-flow-market{min-height:32px;padding:4px 8px;color:var(--flow-ink);background:#fff;
+        border:1px solid var(--flow-line);border-radius:6px;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+      .amazon-flow-market small{margin-right:4px;color:var(--flow-muted)}
+      .amazon-flow-market:hover:not(:disabled),.amazon-flow-market[aria-pressed="true"]{border-color:#9db4a3;background:var(--flow-tint)}
+      .amazon-flow-market[aria-pressed="true"]{color:var(--flow-accent);font-weight:700}
+      .amazon-flow-market:disabled,.amazon-flow-node:disabled{cursor:default;opacity:.6}
+      .amazon-flow-market:focus-visible,.amazon-flow-node:focus-visible{outline:2px solid var(--flow-accent);outline-offset:2px}
+      .amazon-flow-body{display:grid;grid-template-columns:minmax(148px,.95fr) minmax(0,3.6fr) minmax(142px,.95fr);
+        align-items:start;gap:10px}
+      .amazon-flow-tasks,.amazon-flow-versions,.amazon-flow-editor{min-width:0;padding:10px;border:1px solid var(--flow-line);
+        border-radius:8px;background:#fff}
+      .amazon-flow-tasks h3,.amazon-flow-versions h3{margin:0;font-size:14px;font-weight:650}
+      .amazon-flow-progress{color:var(--flow-muted);font-size:11px;margin-top:4px}
+      .amazon-flow-group{padding-top:6px;margin-top:6px;border-top:1px solid var(--flow-line)}
+      .amazon-flow-group h4{margin:0 0 2px;font-size:11px;color:var(--flow-muted);font-weight:550}
+      .amazon-flow-node{display:flex;align-items:center;justify-content:space-between;gap:5px;width:100%;min-height:32px;
+        padding:5px;color:var(--flow-ink);background:transparent;border:1px solid transparent;border-radius:6px;
+        text-align:left;font:inherit;cursor:pointer;transition:background-color 150ms ease,border-color 150ms ease}
+      .amazon-flow-node:hover:not(:disabled){background:#f2f5ef}
+      .amazon-flow-node[aria-pressed="true"]{border-color:#ccd9cc;background:var(--flow-tint);color:var(--flow-accent)}
+      .amazon-flow-node[data-unlocked="true"]{animation:amazon-flow-unlock 520ms ease both}
+      @keyframes amazon-flow-unlock{from{background:#d9e9da;box-shadow:inset 3px 0 #54826c}}
+      .amazon-flow-node:active:not(:disabled){box-shadow:inset 0 1px 3px #2149372b}
+      .amazon-flow-node strong{font-size:12px;font-weight:660}
+      .amazon-flow-node small,.amazon-flow-versions small{color:var(--flow-muted);font-size:11px}
+      .amazon-flow-node[data-status="approved"] small{color:var(--flow-accent)}
       .amazon-flow-node[data-status="review"] small,.amazon-flow-node[data-status="returned"] small,
-      .amazon-flow-node[data-status="stale"] small{color:var(--gold);font-weight:700}
-      .amazon-flow-editor{padding:12px 14px;margin-top:9px;border:1px solid var(--line);border-radius:9px;background:#fff;
-        max-height:min(46vh,440px);overflow:auto;overscroll-behavior:contain}
+      .amazon-flow-node[data-status="stale"] small{color:var(--flow-amber)}
+      .amazon-flow-work{min-width:0;display:grid;gap:8px}
+      .amazon-flow-next{min-width:0;padding:8px 10px;color:var(--flow-accent);background:var(--flow-tint);
+        border:1px solid #cedbcd;border-radius:7px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+      .amazon-flow-next span{font-size:12px;flex:1 1 160px}
+      .amazon-flow-next .amazon-action{min-height:29px;padding:4px 8px;font-size:12px}
+      .amazon-flow-editor{padding:12px 14px;max-height:min(48vh,510px);overflow:auto;overscroll-behavior:contain}
       .amazon-flow-editor>header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
       .amazon-flow-editor h3{margin:0;font-weight:650}
       .amazon-flow-editor p{margin-block:5px 8px}
+      .amazon-flow-versions p{margin:5px 0 0;color:var(--flow-muted);font-size:12px}
+      .amazon-flow-versions .amazon-action{display:flex;justify-content:flex-start;width:100%;min-height:30px;margin-top:5px;
+        padding:4px 7px;font-size:12px;text-align:left;background:#fff;color:var(--flow-ink);border-color:var(--flow-line)}
+      .amazon-flow-versions .amazon-action:hover:not(:disabled),.amazon-flow-versions .amazon-action[aria-pressed="true"]{
+        background:var(--flow-tint);color:var(--flow-accent);border-color:#9db4a3}
       .amazon-flow-file{margin:8px 0}
       .amazon-flow-file input{display:block;max-width:100%;margin-top:4px}
-      .amazon-review{background:#fff;border-left:3px solid #287554;padding:12px;margin:14px 0;max-width:760px}
+      .amazon-review{background:#fff;border-left:3px solid var(--flow-accent);padding:12px;margin:14px 0;max-width:760px}
       .amazon-review p{margin:0 0 8px}
       .amazon-review textarea{display:block;margin:4px 0 10px;width:100%;box-sizing:border-box}
       .amazon-review-actions{justify-content:flex-start}
-      @media(max-width:850px){.amazon-flow{padding-inline:12px}.amazon-flow-phases{gap:5px}.amazon-flow-node{padding:8px 6px}}
-      @media(max-width:600px){.amazon-flow-phases{grid-template-columns:repeat(5,minmax(96px,1fr));overflow:auto;padding-bottom:3px}}
-      @media(prefers-reduced-motion:reduce){.amazon-flow-node{transition:none}.amazon-flow-node:active:not(:disabled){transform:none}}
+      @container amazon-flow (max-width:820px){
+        .amazon-flow-body{grid-template-columns:minmax(144px,.9fr) minmax(0,3fr)}
+        .amazon-flow-versions{grid-column:2}
+      }
+      @container amazon-flow (max-width:540px){
+        .amazon-flow-shell{padding:8px}
+        .amazon-flow-body{grid-template-columns:minmax(0,1fr)}
+        .amazon-flow-versions{grid-column:auto}
+        .amazon-flow-group{display:flex;flex-wrap:wrap;gap:3px}
+        .amazon-flow-group h4{flex-basis:100%}
+        .amazon-flow-node{flex:1;width:auto}
+        .amazon-flow-editor{max-height:56vh;padding:9px}
+      }
+      @media(max-width:600px){.amazon-flow{padding-inline:8px}}
+      @media(prefers-reduced-motion:reduce){.amazon-flow-node{transition:none}.amazon-flow-node[data-unlocked="true"]{animation:none}}
     `;
-    function workflowCards(stages, active, onSelect, disabled) {
-      return h('div', { className: 'amazon-flow-phases' }, flowStages.map(id => {
-        const status = stages?.[id]?.status;
-        return h('button', { key: id, type: 'button', className: 'amazon-flow-node', 'aria-expanded': active === id,
-          'data-status': status, disabled, onClick: () => onSelect(id) },
-        h('small', null, flowInput[id]), h('strong', null, productWorkflows[id][0]),
-        h('small', null, flowStatus[status] ?? (!onSelect ? '待选商品' : '读取中')));
-      }));
+    function nextWorkflowTask(stages) {
+      return ['listing', 'keywords', 'competitors', 'advertising', 'images'].find(id => {
+        const stage = stages?.[id];
+        return stage?.pendingDraft || (stage && !['locked', 'approved'].includes(stage.status));
+      });
+    }
+    function WorkflowTasks({ stages, active, onSelect, disabled, unlocked }) {
+      const approved = flowStages.filter(id => stages?.[id]?.status === 'approved' && !stages[id].pendingDraft).length;
+      return h('nav', { className: 'amazon-flow-tasks', 'aria-label': '站点任务' },
+        h('h3', null, '站点任务'),
+        stages && h('div', { className: 'amazon-flow-progress' }, approved + ' / ' + flowStages.length + ' 已通过'),
+        workflowGroups.map(([label, ids]) => h('div', { className: 'amazon-flow-group', key: label },
+          h('h4', null, label),
+          ids.map(id => {
+            const stage = stages?.[id];
+            return h('button', { key: id, type: 'button', className: 'amazon-flow-node', 'aria-pressed': active === id,
+              'data-stage': id, 'data-status': stage?.status, 'data-unlocked': unlocked.includes(id),
+              disabled: disabled || !stage, onClick: () => onSelect(id) },
+            h('strong', null, productWorkflows[id][0]),
+            h('small', null, stage?.pendingDraft ? '待保存草稿' : flowStatus[stage?.status] ?? '读取中'));
+          }))));
+    }
+    function ListingVersions({ snapshot, countryName, view, disabled, onSelect }) {
+      const versions = [['candidate', '打开待审草稿'], ['current', '打开当前版'], ['previous', '打开上一版']];
+      return h('aside', { className: 'amazon-flow-versions', 'aria-label': 'Listing 版本' },
+        h('h3', null, 'Listing 版本'),
+        h('small', null, countryName),
+        !snapshot && h('p', { role: 'status' }, '正在读取版本…'),
+        snapshot?.error && h('p', { role: 'alert' }, snapshot.error),
+        snapshot?.data && !snapshot.data.current && !snapshot.data.candidate && !snapshot.data.previous &&
+          h('p', null, '本站点尚无 Listing。'),
+        snapshot?.data && versions.map(([kind, label]) => {
+          const entry = snapshot.data[kind];
+          return entry && h('button', { key: kind, type: 'button', className: 'amazon-action',
+            'data-listing-version': kind, 'aria-pressed': view === kind,
+            disabled, onClick: () => onSelect(kind) }, label);
+        }));
     }
     function WorkflowReview({ stage, busy, onDecision }) {
       const [note, setNote] = React.useState(stage.note ?? '');
@@ -873,18 +956,24 @@ window.__ModuleLoader__.load({
             onClick: () => onDecision('returned', note) }, '退回修改')));
     }
     function ProductWorkflow({ product, skus, picker }) {
-      const countries = { UK: '英国', DE: '德国', FR: '法国', IT: '意大利', ES: '西班牙' };
-      const defaultMarket = Object.keys(countries).find(site => product.market === site || product.market === countries[site]);
+      const defaultMarket = Object.keys(workflowCountries).find(site => product.market === site || product.market === workflowCountries[site]);
       const [country, setCountry] = React.useState(defaultMarket ?? 'UK');
       const [skuId, setSkuId] = React.useState(skus[0].id);
       const [active, setActive] = React.useState(null);
+      const [expanded, setExpanded] = React.useState(true);
       const [result, setResult] = React.useState(null);
+      const [listingResult, setListingResult] = React.useState(null);
+      const [versionRequest, setVersionRequest] = React.useState(null);
+      const [listingView, setListingView] = React.useState(null);
+      const [unlocked, setUnlocked] = React.useState([]);
       const [failure, setFailure] = React.useState('');
       const [feedback, setFeedback] = React.useState('');
       const [saving, setSaving] = React.useState(false);
       const [reload, setReload] = React.useState(0);
+      const editorHeading = React.useRef(null);
       const sku = skus.find(row => row.id === skuId) ?? skus[0];
       const path = '/api/commerce/workflow-review?' + new URLSearchParams(workflowScope(product, country, sku));
+      const listingPath = productListingsPath(workflowScope(product, country));
       const currentPath = React.useRef(null);
       currentPath.current = path;
       const refresh = () => setReload(value => value + 1);
@@ -902,9 +991,58 @@ window.__ModuleLoader__.load({
         window.addEventListener('focus', refresh);
         return () => { controller.abort(); window.removeEventListener('focus', refresh); };
       }, [path, reload]);
+      const listingOpen = active === 'listing';
+      React.useEffect(() => {
+        if (listingOpen) return;
+        const controller = new AbortController();
+        commerceRequest(listingPath, null, controller.signal).then(data => {
+          if (!controller.signal.aborted) setListingResult({ path: listingPath, data });
+        }).catch(error => {
+          if (!controller.signal.aborted) setListingResult({ path: listingPath, error: error.message });
+        });
+        return () => controller.abort();
+      }, [listingPath, listingOpen, reload]);
       const stages = result?.path === path ? result.data.stages : null;
       const stage = stages?.[active];
       const [title, Editor] = productWorkflows[active] ?? [];
+      const next = nextWorkflowTask(stages);
+      const countryName = workflowCountries[country] + ' ' + country;
+      const viewingPrevious = listingOpen && listingView === 'previous';
+
+      function focusEditor() {
+        requestAnimationFrame(() => editorHeading.current?.focus());
+      }
+      function selectStage(id) {
+        if (active === id && !viewingPrevious) return;
+        setActive(id);
+        setVersionRequest(null);
+        setListingView(null);
+        setFeedback('');
+        setUnlocked([]);
+        focusEditor();
+      }
+      function openListingVersion(kind) {
+        if (listingOpen && listingView === kind) {
+          focusEditor();
+          return;
+        }
+        setActive('listing');
+        setVersionRequest(request => ({ kind, sequence: (request?.sequence ?? 0) + 1 }));
+        setListingView(kind);
+        setFeedback('');
+        setUnlocked([]);
+        focusEditor();
+      }
+      function switchCountry(code) {
+        if (code === country) return;
+        setCountry(code);
+        setActive(null);
+        setVersionRequest(null);
+        setListingView(null);
+        setFeedback('');
+        setFailure('');
+        setUnlocked([]);
+      }
       async function decide(decision, note) {
         setSaving(true);
         setFailure('');
@@ -914,13 +1052,12 @@ window.__ModuleLoader__.load({
           if (path !== currentPath.current) return;
           setResult({ path, data });
           refresh();
-          setFeedback(title + (decision === 'approved' ? '已通过检验。' : '已退回修改。'));
           if (decision === 'approved') {
-            const following = active === 'listing' ? ['advertising', 'images'] :
-              ['keywords', 'competitors'].includes(active) ? ['listing', 'keywords', 'competitors'] : ['advertising', 'images'];
-            const next = following.find(id => id !== active && !['locked', 'approved'].includes(data.stages[id].status));
-            if (next) setActive(next);
+            const following = nextWorkflowTask(data.stages);
+            if (following && following !== active) selectStage(following);
           }
+          setUnlocked(flowStages.filter(id => stages[id].status === 'locked' && data.stages[id].status !== 'locked'));
+          setFeedback(title + (decision === 'approved' ? '已通过检验。' : '已退回修改。'));
         } catch (error) {
           if (path === currentPath.current) {
             setFailure(error.message);
@@ -930,35 +1067,56 @@ window.__ModuleLoader__.load({
           setSaving(false);
         }
       }
-      function selectStage(id) {
-        setActive(value => value === id ? null : id);
-        setFeedback('');
-      }
-      return h(React.Fragment, null,
+      const nextHint = next ? productWorkflows[next][0] + ' · ' +
+        (stages[next].pendingDraft ? '待保存草稿' : flowStatus[stages[next].status]) :
+        stages ? '当前站点的任务均已通过。' : '正在读取本站点任务…';
+      return h('div', { className: 'amazon-flow-shell' },
         h('div', { className: 'amazon-flow-header' },
-          h('h2', null, '产品运营流程'),
+          h('div', { className: 'amazon-flow-title' },
+            h('div', { className: 'amazon-flow-caption' }, '产品运营流程 / ' + countryName),
+            h('h2', null, product.name)),
           picker,
-          h('label', null, '站点', h('select', { value: country, disabled: saving,
-            onChange: e => { setCountry(e.target.value); setActive(null); setFeedback(''); } },
-          Object.entries(countries).map(([code, name]) => h('option', { value: code, key: code }, name + ' ' + code))))),
-        workflowCards(stages, active, selectStage, saving),
-        failure && h('p', { role: 'alert' }, failure),
-        feedback && h('p', { role: 'status' }, feedback),
-        Editor && h('section', { id: 'amazon-product-workflow', className: 'amazon-flow-editor', 'aria-label': title },
-          h('header', null, h('h3', null, title),
-            h('button', { type: 'button', className: 'amazon-action', onClick: () => selectStage(active) }, '收起')),
-          active !== 'keywords' && h(OperationGuide, { workflow: active }),
-          active === 'images' && h('label', null, '图片 SKU', h('select', {
-            value: sku.id, disabled: saving, onChange: e => { setSkuId(e.target.value); setFeedback(''); },
-          }, skus.map(row => h('option', { key: row.id, value: row.id }, row.code)))),
-          stage?.status === 'locked' && h('p', null, '先通过 ' + stage.missing.join('、') + ' 检验，即可解锁。'),
-          stage?.status === 'stale' && h('p', null, '当前产物的上游版本已变化，请重新生成后检验。'),
-          h(Editor, { key: active + ':' + country + (active === 'images' ? ':' + sku.id : ''),
-            product, sku: active === 'images' ? sku : undefined, skus, country, workflow: active,
-            allowed: !!stage && stage.status !== 'locked', onChange: refresh }),
-          stage?.pendingDraft && h('p', null, '先保存当前 Listing 草稿，再进行检验。'),
-          stage && !stage.pendingDraft && ['review', 'approved', 'returned'].includes(stage.status) &&
-            h(WorkflowReview, { key: active + stage.fingerprint + stage.status, stage, busy: saving, onDecision: decide })));
+          h('button', { type: 'button', className: 'amazon-action', 'aria-controls': 'amazon-workflow-content',
+            'aria-expanded': expanded, onClick: () => setExpanded(value => !value) }, expanded ? '收起工作台' : '展开工作台')),
+        h('div', { hidden: !expanded, id: 'amazon-workflow-content' },
+          h('div', { className: 'amazon-flow-markets', role: 'group', 'aria-label': '选择 Amazon 站点' },
+            h('span', { className: 'amazon-flow-market-label', 'aria-hidden': true }, '站点'),
+            Object.entries(workflowCountries).map(([code, name]) =>
+              h('button', { key: code, type: 'button', className: 'amazon-flow-market', 'data-market': code,
+                'aria-pressed': code === country, disabled: saving, onClick: () => switchCountry(code) },
+              h('small', null, code), name))),
+          h('div', { className: 'amazon-flow-body' },
+            h(WorkflowTasks, { stages, active, onSelect: selectStage, disabled: saving, unlocked }),
+            h('div', { className: 'amazon-flow-work' },
+              h('div', { className: 'amazon-flow-next' }, h('span', { role: 'status' }, '下一步 · ' + nextHint),
+                next && (next !== active || viewingPrevious) && h('button', { type: 'button', className: 'amazon-action',
+                  disabled: saving, onClick: () => selectStage(next) }, '打开任务')),
+              failure && h('p', { role: 'alert' }, failure),
+              feedback && h('p', { role: 'status' }, feedback),
+              Editor && h('section', { id: 'amazon-product-workflow', className: 'amazon-flow-editor', 'aria-label': title },
+                h('header', null, h('h3', { tabIndex: -1, ref: editorHeading }, title),
+                  h('button', { type: 'button', className: 'amazon-action', disabled: saving,
+                    onClick: () => { setActive(null); setFeedback(''); } }, '关闭详情')),
+                active !== 'keywords' && h(OperationGuide, { workflow: active }),
+                active === 'images' && h('label', null, '图片 SKU', h('select', {
+                  value: sku.id, disabled: saving, onChange: e => { setSkuId(e.target.value); setFeedback(''); setUnlocked([]); },
+                }, skus.map(row => h('option', { key: row.id, value: row.id }, row.code)))),
+                stage?.status === 'locked' && h('p', null, '先通过 ' + stage.missing.join('、') + ' 检验，即可解锁。'),
+                stage?.status === 'stale' && h('p', null, '当前产物的上游版本已变化，请重新生成后检验。'),
+                viewingPrevious && h('p', null, '上一版为只读，可在版本区打开当前版。'),
+                h(Editor, { key: active + ':' + country + (active === 'images' ? ':' + sku.id : '') +
+                    (listingOpen && versionRequest ? ':' + versionRequest.sequence : ''),
+                  product, sku: active === 'images' ? sku : undefined, skus, country, workflow: active,
+                  allowed: !!stage && stage.status !== 'locked', onChange: refresh,
+                  ...(listingOpen && {
+                    initialVersion: versionRequest?.kind, onView: setListingView,
+                    onVersions: snapshot => setListingResult({ path: listingPath, ...snapshot }),
+                  }) }),
+                stage?.pendingDraft && !viewingPrevious && h('p', null, '先保存当前 Listing 草稿，再进行检验。'),
+                stage && !viewingPrevious && !stage.pendingDraft && ['review', 'approved', 'returned'].includes(stage.status) &&
+                  h(WorkflowReview, { key: active + stage.fingerprint + stage.status, stage, busy: saving, onDecision: decide }))),
+            h(ListingVersions, { snapshot: listingResult?.path === listingPath ? listingResult : null, countryName,
+              view: listingOpen ? listingView : null, disabled: saving, onSelect: openListingVersion }))));
     }
 
     function catalogKey(product) {
@@ -1030,9 +1188,9 @@ window.__ModuleLoader__.load({
         h('section', { className: 'amazon-flow', 'aria-label': '产品运营流程' },
           h('style', null, actionCss + flowCss),
           current?.skus.length ? h(ProductWorkflow, { key: chosen, product: current.product, skus: current.skus, picker }) :
-            h(React.Fragment, null,
-              h('div', { className: 'amazon-flow-header' }, h('h2', null, '产品运营流程'), picker),
-              workflowCards(null, null, null, true),
+            h('div', { className: 'amazon-flow-shell' },
+              h('div', { className: 'amazon-flow-header' },
+                h('div', { className: 'amazon-flow-title' }, h('h2', null, '产品运营流程')), picker),
               chosen && !error && h('p', { role: 'status' }, current ? '此商品没有可运营的 SKU。' : '正在读取商品…')),
           nextOffset !== null && h('button', { type: 'button', className: 'amazon-action',
             disabled: offset === nextOffset, onClick: () => setOffset(nextOffset) }, '加载更多商品'),
