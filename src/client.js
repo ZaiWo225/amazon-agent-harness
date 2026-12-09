@@ -1004,6 +1004,11 @@ window.__ModuleLoader__.load({
         })));
     }
 
+    function workflowCardBounds(board) {
+      return new Map(Array.from(board.querySelectorAll('[data-stage]'),
+        card => [card.dataset.stage, card.getBoundingClientRect()]));
+    }
+
     function animateWorkflowCards(board, previous) {
       if (!previous || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return [];
       const animations = [];
@@ -1216,7 +1221,8 @@ window.__ModuleLoader__.load({
       const chat = chats[session ?? ''];
       const selected = chat?.product;
       const chosen = selected ? catalogKey(selected) : '';
-      const running = !!chat?.task;
+      // A native chat can render its active shell while a blank session is still loading.
+      const running = !!chat?.task || (session !== null && sessions.byId[session]?.blank === false);
       React.useLayoutEffect(() => {
         const root = marker.current?.closest('[data-phase]');
         if (!root) return;
@@ -1258,6 +1264,8 @@ window.__ModuleLoader__.load({
           if (!scroll) return;
           const composer = scroll.querySelector('[data-composer-seat]');
           const target = running ? body : scroll;
+          const leavingLauncher = running && board.parentElement === scroll;
+          const previous = launchBounds.current ?? (leavingLauncher ? workflowCardBounds(board) : null);
           if (board.parentElement !== target) {
             if (running) target.append(board);
             else if (composer?.parentElement === scroll) composer.before(board);
@@ -1274,7 +1282,6 @@ window.__ModuleLoader__.load({
             resize.observe(board);
             updateClearance();
           }
-          const previous = launchBounds.current;
           launchBounds.current = null;
           if (previous) movement = animateWorkflowCards(board, previous);
         }
@@ -1339,10 +1346,7 @@ window.__ModuleLoader__.load({
           current?.skus.length ? h(ProductWorkflow, { key: JSON.stringify([session, chosen]), product: current.product,
             skus: current.skus, picker, task: chat?.task, running, editorHost: seats.editor,
             onTask: (country, stage) => {
-              if (!running) {
-                launchBounds.current = new Map(Array.from(seats.board.querySelectorAll('[data-stage]'),
-                  card => [card.dataset.stage, card.getBoundingClientRect()]));
-              }
+              if (!running) launchBounds.current = workflowCardBounds(seats.board);
               onTask(session, current.product, country, stage).catch(failure => {
                 launchBounds.current = null;
                 setError(failure.message);

@@ -127,11 +127,13 @@ test('workflow exposes five sites and keeps historical Listing review separate f
   const product = { workspace_id: 'project', id: 'product', name: 'Fixture' };
   const sku = { id: 'child', code: 'FIXTURE' };
   const workflow = registrations.find(item => item.entry.name === 'conversation.header.leading');
-  states = [{ board: {}, editor: {}, sidebar: {} }, [product], { product, skus: [sku] }, '', null, 0, 'test', 'hero'];
   const source = snapshot => ({ getSnapshot: () => snapshot, subscribe: () => {} });
-  const chat = workflow.component({ getChats: () => ({ test: { product, task: { country: 'FR', stage: 'listing' } } }),
-    subscribe: () => {}, onSelect: () => {}, sessionList: source({ byId: { test: {} } }),
-    workspaceList: source({ archivedSessionIds: [] }) });
+  const renderChat = ({ blank, task } = {}) => {
+    states = [{ board: {}, editor: {}, sidebar: {} }, [product], { product, skus: [sku] }, '', null, 0, 'test'];
+    return workflow.component({ getChats: () => ({ test: { product, task } }),
+      subscribe: () => {}, onSelect: () => {}, sessionList: source({ byId: { test: { blank } } }),
+      workspaceList: source({ archivedSessionIds: [] }) });
+  };
   const children = function* renderNodes(node) {
     if (Array.isArray(node)) {
       for (const child of node) yield* renderNodes(child);
@@ -140,7 +142,14 @@ test('workflow exposes five sites and keeps historical Listing review separate f
       yield* renderNodes(node.children);
     }
   };
-  const productWorkflow = [...children(chat)].find(node => node.type?.name === 'ProductWorkflow');
+  function placement(chat) {
+    return [...children(chat)].find(node => node.props?.['data-placement']).props['data-placement'];
+  }
+  assert.equal(placement(renderChat({ blank: true })), 'center');
+  assert.equal(placement(renderChat({ blank: false })), 'side');
+  const taskChat = renderChat({ blank: true, task: { country: 'FR', stage: 'listing' } });
+  assert.equal(placement(taskChat), 'side');
+  const productWorkflow = [...children(taskChat)].find(node => node.type?.name === 'ProductWorkflow');
   assert.ok(productWorkflow);
   const scope = 'workspace=project&product=product&country=FR';
   const stage = { id: 'listing', status: 'review', fingerprint: 'fixture-fingerprint' };
