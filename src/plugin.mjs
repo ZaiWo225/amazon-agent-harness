@@ -33,12 +33,12 @@ export async function apply(ctx) {
     pool.on('error', () => console.error('amazon-quantity: PostgreSQL idle connection lost'));
     await initializeQuantityRehearsal(pool, process.env.AMAZON_QUANTITY_SOURCE_SCHEMA);
     await registerCommerceUI(ctx, pool);
-    registerCatalogIntake(ctx, pool, {
+    const intake = registerCatalogIntake(ctx, pool, {
       catalogBundle: process.env.AMAZON_LEGACY_BUNDLE_DIR,
       seedSchema: process.env.AMAZON_QUANTITY_SOURCE_SCHEMA,
     });
     registerQuantityCommand(ctx, pool);
-    registerQuantityChat(ctx, pool);
+    registerQuantityChat(ctx, pool, intake);
     const review = createWorkflowReview(pool);
     const listings = createProductListingStore(pool, { review });
     const competitors = createCompetitorAnalysis(pool, harnessTextCompletion(ctx, { maxTokens: 10_000, direct: true }),

@@ -29,11 +29,52 @@ import { createImagePlanning } from '../src/image-planning.mjs';
 import { skuWorkflowHandler } from '../src/sku-workflow-reports.mjs';
 import { createWorkflowReview, workflowReviewHandler } from '../src/workflow-review.mjs';
 import { catalogIntakeHandler, createCatalogIntake } from '../src/catalog-intake.mjs';
+import { catalogChatDetailsTool, catalogChatTool, requestedCatalogProduct } from '../src/catalog-chat.mjs';
+import { groundedCatalogDetails, requestedCatalogDetails } from '../src/catalog-chat-details.mjs';
 import { createNewProductBundle, createQuantityFixture, zipProductBundle } from './fixtures/quantity-legacy.mjs';
 
 const legacyApp = process.env.AMAZON_MIGRATION_TEST_LEGACY_APP;
 const dbUrl = process.env.AMAZON_P1_TEST_DATABASE_URL;
 const message = (text, kind = 'user') => ({ source: { kind }, content: [{ type: 'text', text }] });
+
+test('catalog chat distinguishes named creation commands from discussion and other product changes', () => {
+  for (const [text, name] of [
+    ['增加一个斜坡垫产品。', '斜坡垫'], ['新建商品：Alu Ramp A1', 'Alu Ramp A1'],
+    ['请帮我添加一款叫「折叠坡道产品」的商品', '折叠坡道产品'], ['我要添加一个新产品叫开放式货架', '开放式货架'],
+    ['新增一款门锁到产品库', '门锁'],
+  ]) assert.equal(requestedCatalogProduct(message(text)), name);
+
+  for (const text of ['增加一个斜坡垫产品的话，可以创建新产品。', '能不能增加一个斜坡垫产品？', '增加一个斜坡垫产品好吗',
+    '增加一个产品', '增加一个某某产品', '新建两个斜坡垫产品', '不要增加一个斜坡垫产品', '新增一个 SKU 编号 X',
+    '增加一个斜坡垫或门锁产品', '增加一个斜坡垫产品和门锁', '“增加一个斜坡垫产品”', '请修改门锁的包装数量',
+    '添加一个任务', '添加一个文档', '新建一个叫测试的文件', '增加一个斜坡垫产品后告诉我']) {
+    assert.equal(requestedCatalogProduct(message(text)), undefined, text);
+  }
+  assert.equal(requestedCatalogProduct(message('新增一个斜坡垫产品', 'runtime-context')), undefined);
+  const attached = message('新增一个斜坡垫产品');
+  attached.content.push({ type: 'image' });
+  assert.equal(requestedCatalogProduct(attached), undefined);
+});
+
+test('catalog chat checks field values against the current user text and each SKU', () => {
+  const facts = requestedCatalogDetails(message('给「斜坡垫」补充资料：品牌是 Nova，英国站，SKU A-1，规格为 20 cm，每包两件，SKU B-2，颜色是绿色。'));
+  assert.equal(facts.target, '斜坡垫');
+  const details = { brand: 'Nova', market: 'UK', skus: [{ code: 'A-1', size: '20 cm', packQuantity: 2 }, { code: 'B-2', color: '绿色' }] };
+  assert.deepEqual(groundedCatalogDetails(facts, details), { fields: { brand: 'Nova', market: 'UK' }, skus: details.skus });
+  assert.throws(() => groundedCatalogDetails(facts, { brand: 'Other' }), /没有明确提供品牌/);
+  assert.throws(() => groundedCatalogDetails(facts, { skus: [{ code: 'B-2', size: '20 cm' }] }), /没有明确提供SKU 规格/);
+  assert.throws(() => groundedCatalogDetails(facts, { skus: [{ code: 'C-3' }] }), /SKU 编号/);
+  assert.throws(() => groundedCatalogDetails(facts, { market: 'FR' }), /唯一的站点/);
+  const competitor = requestedCatalogDetails(message('补充资料：品牌是 Nova，竞品品牌是 Other。'));
+  assert.throws(() => groundedCatalogDetails(competitor, { brand: 'Other' }), /没有明确提供品牌/);
+  for (const text of ['可以给斜坡垫补充资料吗？', '补充资料：品牌是 Nova，先不要写入', '补充资料：商品：另外一个，品牌是 Nova',
+    '补充资料：另一个商品名，品牌是 Nova', '补充资料：参考品牌是 Nova', 'SKU A-1']) {
+    assert.equal(requestedCatalogDetails(message(text)), undefined);
+  }
+  assert.ok(requestedCatalogDetails(message('品牌是 Nova，站点是英国。')));
+  assert.ok(requestedCatalogDetails(message('补充资料：SKU A-1。')));
+  assert.equal(requestedCatalogDetails(message('品牌是 Nova。', 'runtime-context')), undefined);
+});
 
 test('chat authorization requires a single unambiguous human instruction for the current SKU', () => {
   assert.equal(requestedQuantity(message('把这个 SKU 的每包装数量改成 4')), 4);
@@ -139,6 +180,7 @@ test('migrated quantity, archive and catalog remain consistent through conflict,
       await checkPackGroup(pool);
       await checkCatalogIntake(pool, root, stagingSchema);
       await checkDraftIntake(pool);
+      await checkCatalogChat(pool);
     } finally {
       if (pool) await pool.end();
       try {
@@ -678,6 +720,81 @@ async function checkDraftIntake(pool) {
   assert.equal(archiveRevised[0].source_manifest[0].asset_id, asset.id);
 }
 
+async function checkCatalogChat(pool) {
+  const catalog = createMigratedCatalog(pool, quantitySchema);
+  const count = async () => (await catalog.list(0)).products.length;
+  const initialCount = await count();
+  const session = { id: 'session-ec123' };
+  const signal = new AbortController().signal;
+  function openRuntime() {
+    const hooks = new Map();
+    const tools = new Map();
+    registerQuantityChat({ effect() {}, on: (name, callback) => hooks.set(name, callback),
+      tools: { register: tool => tools.set(tool.name, tool) } }, pool, createCatalogIntake(pool));
+    return {
+      dispatch: (type, data, seq) => hooks.get('session/event')(session, { type, data, seq }),
+      create: async params => JSON.parse(await tools.get(catalogChatTool).execute(params ?? {}, { agent: { session }, signal })),
+      supplement: async params => JSON.parse(await tools.get(catalogChatDetailsTool).execute(params, { agent: { session }, signal })),
+    };
+  }
+  const chat = openRuntime();
+  chat.dispatch('turn/start');
+  chat.dispatch('user/message', message('增加一个测试斜坡垫产品吗？'), 1);
+  await assert.rejects(chat.create(), /没有明确的创建指令/);
+  chat.dispatch('turn/end');
+  chat.dispatch('turn/start');
+  chat.dispatch('user/message', message('增加一个测试斜坡垫产品。'), 2);
+  chat.dispatch('user/message', message('先等等。'), 3);
+  await assert.rejects(chat.create(), /没有明确的创建指令/);
+  assert.equal(await count(), initialCount);
+
+  const request = message('增加一个 Ramp Chat 体验样品产品。');
+  chat.dispatch('turn/start');
+  chat.dispatch('user/message', request, 4);
+  const [saved, retry] = await Promise.all([chat.create({ name: 'Other product' }), chat.create()]);
+  assert.deepEqual(saved, retry);
+  assert.equal(saved.created, true);
+  assert.equal(saved.name, 'Ramp Chat 体验样品');
+  const answer = await quantityScopeResponse(pool)(new Request('http://localhost/?session=' + session.id));
+  const { catalogProduct: entry } = await answer.json();
+  assert.equal(entry.name, saved.name);
+  const query = new URL(entry.url, 'http://localhost').searchParams;
+  const detail = () => catalog.detail(query.get('amazonWorkspace'), query.get('amazonProduct'));
+  const record = await detail();
+  assert.equal(record.product.intake_revision, 0);
+  assert.equal(record.skus.length, 0);
+  assert.equal(record.product.market, '');
+  chat.dispatch('turn/end');
+  await assert.rejects(chat.create(), /没有明确的创建指令/);
+
+  const restarted = openRuntime();
+  restarted.dispatch('turn/start');
+  restarted.dispatch('user/message', request, 4);
+  assert.deepEqual(await restarted.create(), saved);
+  restarted.dispatch('turn/start');
+  restarted.dispatch('user/message', message('创建商品：Ｒａｍｐ Ｃｈａｔ 体验样品'), 5);
+  assert.deepEqual(await restarted.create(), { ...saved, created: false });
+  assert.equal(await count(), initialCount + 1);
+
+  restarted.dispatch('turn/start');
+  restarted.dispatch('user/message', message('补充资料：品牌是 Nova，站点是德国，SKU R-1，规格 20 cm，每包两件。'), 6);
+  const fields = { brand: 'Nova', market: 'DE', skus: [{ code: 'R-1', size: '20 cm', packQuantity: 2 }] };
+  await assert.rejects(restarted.supplement({ ...fields, brand: 'Invented' }), /没有明确提供品牌/);
+  assert.equal((await detail()).skus.length, 0);
+  const updated = await restarted.supplement(fields);
+  assert.equal(updated.changed, true);
+  assert.deepEqual(await restarted.supplement(fields), updated);
+  const withSku = await detail();
+  assert.deepEqual([withSku.product.id, withSku.product.brand, withSku.product.market, withSku.skus[0].pack_quantity],
+    [record.product.id, 'Nova', 'DE', '2']);
+  restarted.dispatch('turn/start');
+  restarted.dispatch('user/message', message('给「Ramp Chat 体验样品」补充资料：SKU R-1，颜色是绿色。'), 7);
+  await restarted.supplement({ skus: [{ code: 'R-1', color: '绿色' }] });
+  const final = await detail();
+  assert.deepEqual([final.skus[0].id, final.skus[0].pack_quantity, JSON.parse(final.skus[0].attributes).color],
+    [withSku.skus[0].id, '2', '绿色']);
+}
+
 async function checkPackGroup(pool) {
   await pool.query(`INSERT INTO amazon_quantity.skus (legacy_row_order,id,product_id,code,name,attributes)
     SELECT max(legacy_row_order)+n, 'append-s'||n, 'append-p', 'EXTRA-'||n, 'Group SKU', '{}'
@@ -1135,7 +1252,7 @@ async function checkChat(pool) {
     tools: { register: tool => tools.set(tool.name, tool) },
   };
   registerQuantityCommand(ctx, pool);
-  registerQuantityChat(ctx, pool);
+  registerQuantityChat(ctx, pool, createCatalogIntake(pool));
   const chat = id => {
     const session = { id };
     const execution = { agent: { session }, signal: new AbortController().signal };

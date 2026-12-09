@@ -99,8 +99,11 @@ window.__ModuleLoader__.load({
     });
     const productListingsPath = scope => '/api/commerce/product-listings?' + new URLSearchParams(scope);
     const cellStyle = { padding: '10px 12px', borderBottom: '1px solid #e6e9e6', textAlign: 'left', overflowWrap: 'anywhere' };
-    function QuantityScope({ sessionId, onOpenProduct }) {
+    function QuantityScope({ sessionId, onOpenProduct, sessionList }) {
       const [scope, setScope] = React.useState(null);
+      const sessions = React.useSyncExternalStore(sessionList.subscribe, sessionList.getSnapshot);
+      const session = sessions.byId[sessionId];
+      const updatedAt = session?.running ? null : session?.updatedAt;
       React.useEffect(() => {
         if (!sessionId) return;
         const controller = new AbortController();
@@ -114,6 +117,7 @@ window.__ModuleLoader__.load({
               const value = await response.json();
               if (!controller.signal.aborted) setScope({ sessionId, ...value });
             } else if (response.status === 404) {
+              setScope(null);
               retry = setTimeout(refresh, 2000);
             }
           } catch {
@@ -122,20 +126,24 @@ window.__ModuleLoader__.load({
         }
         refresh();
         return () => { controller.abort(); clearTimeout(retry); };
-      }, [sessionId]);
+      }, [sessionId, updatedAt]);
       if (!scope || scope.sessionId !== sessionId) return null;
-      if (scope.productUrl?.startsWith('/?amazonWorkspace=')) {
-        return h('p', { 'aria-label': '当前对话商品', style: { margin: '0 0 8px', padding: '6px 10px', fontSize: 12 } },
-          scope.productName, ' · ', h('a', { href: scope.productUrl, onClick: event => {
+      function productLink(name, url, label) {
+        if (!url?.startsWith('/?amazonWorkspace=')) return null;
+        return h('p', { 'aria-label': label, style: { margin: '0 0 8px', padding: '6px 10px', fontSize: 12 } },
+          name, ' · ', h('a', { href: url, onClick: event => {
             event.preventDefault();
-            onOpenProduct(scope.productUrl);
+            onOpenProduct(url);
           },
             style: { color: '#255b49', textDecoration: 'underline' } }, '打开产品库商品'));
       }
-      return h('p', {
+      return h(React.Fragment, null,
+        scope.catalogProduct && productLink(scope.catalogProduct.name, scope.catalogProduct.url, '对话入库商品'),
+        scope.productUrl !== scope.catalogProduct?.url && productLink(scope.productName, scope.productUrl, '当前对话商品'),
+        scope.skuCode && h('p', {
         role: 'status', 'aria-label': '当前对话 SKU',
         style: { margin: '0 0 8px', padding: '6px 10px', fontSize: 12, color: '#326957', overflowWrap: 'anywhere' },
-      }, [scope.workspaceName, scope.productName, `SKU ${scope.skuCode}`].join(' / '));
+      }, [scope.workspaceName, scope.productName, `SKU ${scope.skuCode}`].join(' / ')));
     }
     function catalogTable(columns, rows, key) {
       const headers = columns.map(([label]) => h('th', { key: label, scope: 'col', style: cellStyle }, label));
@@ -1478,6 +1486,8 @@ window.__ModuleLoader__.load({
       const chats = React.useSyncExternalStore(subscribe, getChats);
       const sessions = React.useSyncExternalStore(sessionList.subscribe, sessionList.getSnapshot);
       const workspaces = React.useSyncExternalStore(workspaceList.subscribe, workspaceList.getSnapshot);
+      const sessionSummary = sessions.byId[session];
+      const catalogUpdatedAt = sessionSummary?.running ? null : sessionSummary?.updatedAt;
       const chat = chats[session ?? ''];
       const selected = chat?.product;
       const chosen = selected ? catalogKey(selected) : '';
@@ -1499,7 +1509,10 @@ window.__ModuleLoader__.load({
           const phase = body?.dataset.contentPhase ?? 'hero';
           nativeSession.current = id;
           setSession(id);
-          if (id) setIntakeFor(current => current?.session === null ? { ...current, session: id } : current);
+          if (id) setIntakeFor(current => {
+            if (current?.session === null) return { ...current, session: id };
+            return current?.session === id ? current : undefined;
+          });
           onSession(id, phase);
           const sidebarWorkspace = document.querySelector('[data-slot="sidebar.workspaces"]');
           if (sidebarWorkspace && sidebar.nextElementSibling !== sidebarWorkspace) sidebarWorkspace.before(sidebar);
@@ -1565,13 +1578,6 @@ window.__ModuleLoader__.load({
         if (enabled) return bindNewChat(setError);
       }, [enabled]);
       React.useEffect(() => {
-        if (!session) return;
-        setIntakeFor(current => {
-          if (current === null) return session;
-          return current === session ? current : undefined;
-        });
-      }, [session]);
-      React.useEffect(() => {
         const controller = new AbortController();
         fetch(catalogPath + '?offset=' + offset, { signal: controller.signal })
           .then(response => {
@@ -1587,7 +1593,7 @@ window.__ModuleLoader__.load({
           })
           .catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
         return () => controller.abort();
-      }, [offset]);
+      }, [offset, catalogUpdatedAt]);
       React.useEffect(() => {
         setError('');
         if (!chosen) return;
@@ -1597,7 +1603,7 @@ window.__ModuleLoader__.load({
           .then(value => { if (!controller.signal.aborted) setDetail(value); })
           .catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
         return () => controller.abort();
-      }, [chosen, detailRevision]);
+      }, [chosen, detailRevision, catalogUpdatedAt]);
       const items = catalog ?? [];
       const products = selected && !items.some(item => catalogKey(item) === chosen) ? [selected, ...items] : items;
       const picker = h(React.Fragment, null,
@@ -1979,7 +1985,7 @@ window.__ModuleLoader__.load({
         }, ChatWorkflow));
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
           name: 'conversation.input.dock', id: 'amazon-quantity-scope', order: -10,
-          inject: sessionId => ({ sessionId, onOpenProduct: openProduct }),
+          inject: sessionId => ({ sessionId, onOpenProduct: openProduct, sessionList }),
         }, QuantityScope));
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main', key: panelId, inject: () => ({

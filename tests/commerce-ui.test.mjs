@@ -8,7 +8,8 @@ test('native panel pairs navigation and opens a workspace chat only after the ta
   let plugin;
   const states = [0, { enabled: false }, false];
   const React = { createElement: (type, props, ...children) => ({ type, props, children }),
-    useState: () => [states.shift(), () => {}], useEffect: () => {} };
+    useState: () => [states.shift(), () => {}], useEffect: () => {},
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot() };
   vm.runInNewContext(readFileSync(new URL('../src/client.js', import.meta.url), 'utf8'), {
     URLSearchParams,
     window: { __ModuleLoader__: { load: ({ factory }) => { plugin = factory(name => {
@@ -93,9 +94,12 @@ test('native panel pairs navigation and opens a workspace chat only after the ta
   const dock = registrations.find(x => x.entry.id === 'amazon-quantity-scope');
   const targetScope = { sessionId: 'sku-chat', workspaceName: 'Project', productName: 'Product', skuCode: 'TARGET' };
   states.push(targetScope, targetScope);
-  assert.equal(dock.component(dock.entry.inject('sku-chat')).children[0], 'Project / Product / SKU TARGET');
+  assert.equal(dock.component(dock.entry.inject('sku-chat')).children[2].children[0], 'Project / Product / SKU TARGET');
   assert.equal(dock.component(dock.entry.inject('another-chat')), null);
-  dock.entry.inject('sku-chat').onOpenProduct('/?amazonWorkspace=project&amazonProduct=product');
+  states.push({ sessionId: 'created-chat', catalogProduct: { name: 'New product', url: '/?amazonWorkspace=project&amazonProduct=product' } });
+  const created = dock.component(dock.entry.inject('created-chat')).children[0];
+  assert.equal(created.props['aria-label'], '对话入库商品');
+  created.children[2].props.onClick({ preventDefault() {} });
   assert.equal(selected, 'amazon-data');
   assert.deepEqual(JSON.parse(JSON.stringify(panel.entry.inject().initialProduct)), { workspace_id: 'project', id: 'product' });
 });

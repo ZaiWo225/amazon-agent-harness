@@ -14,6 +14,25 @@ const requestPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const approvalPattern = /^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.(\d{13})\.([a-f0-9]{64})\.([a-f0-9]{64})$/u;
 const approvalLifetime = 30 * 60 * 1000;
 const hash = value => createHash('sha256').update(value).digest('hex');
+const liveProduct = `NOT EXISTS (SELECT 1 FROM amazon_quantity.management_trash t WHERE
+  (t.kind='product' AND t.entity_id=p.id) OR (t.kind='workspace' AND t.entity_id=p.workspace_id))`;
+const catalogProduct = `SELECT p.id, p.workspace_id, p.name, p.brand, p.market, d.revision
+  FROM amazon_quantity.products p LEFT JOIN amazon_quantity.catalog_product_drafts d ON d.product_id=p.id`;
+
+async function findExactCatalogProduct(db, name) {
+  const { rows } = await db.query(`${catalogProduct}
+    WHERE lower(btrim(normalize(p.name, NFKC)))=lower(btrim(normalize($1, NFKC))) AND ${liveProduct} LIMIT 2`, [name]);
+  if (rows.length > 1) throw new CatalogIntakeError('数据库里有多条同名商品，请在数据管理中选择。', 409);
+  return rows[0];
+}
+
+export async function latestChatCatalogProduct(db, sessionId) {
+  const { rows: [product] } = await db.query(`${catalogProduct}
+    WHERE p.id=(SELECT r.result->'products'->0->>'id' FROM amazon_quantity.catalog_intake_receipts r
+      WHERE r.session_id=$1 AND r.kind='manual' AND r.result->>'kind' IN ('chat-draft','chat-details','draft')
+      ORDER BY r.created_at DESC, r.approval_id DESC LIMIT 1) AND ${liveProduct}`, [sessionId]);
+  return product;
+}
 
 async function readReceipt(db, claim) {
   const { rows: [receipt] } = await db.query(`
@@ -85,6 +104,41 @@ export function createCatalogIntake(pool, { catalogBundle, seedSchema } = {}) {
   }
   return {
     bundleEnabled,
+    createFromChat(session, name, id, signal) {
+      const approvedName = intakeText(name, 180, '商品名称', true);
+      const claim = { id, session, kind: 'manual', hash: hash(JSON.stringify(['chat-create', approvedName])),
+        tokenHash: hash('catalog-chat-create:' + id) };
+      return saveOnce(claim, async db => {
+        const existing = await findExactCatalogProduct(db, approvedName);
+        const product = existing ?? await createCatalogDraft(db, approvedName);
+        return { kind: 'chat-draft', products: [product], created: !existing, replay: false };
+      }, signal);
+    },
+    updateFromChat(session, target, details, id, signal) {
+      const claim = { id, session, kind: 'manual', hash: hash(JSON.stringify(['chat-details', target, details])),
+        tokenHash: hash('catalog-chat-details:' + id) };
+      return saveOnce(claim, async db => {
+        const product = target ? await findExactCatalogProduct(db, target) : await latestChatCatalogProduct(db, session);
+        if (!product) throw new CatalogIntakeError('请说明要补充的商品，例如「给斜坡垫补充资料：品牌是……」。', 404);
+        if (product.revision == null) throw new CatalogIntakeError('这个商品当前没有开放聊天补录，请在数据管理中核对。', 409);
+        const { rows } = await db.query('SELECT id, code FROM amazon_quantity.skus WHERE product_id=$1', [product.id]);
+        const known = new Map(rows.map(row => [row.code, row.id]));
+        const skus = [];
+        const skuUpdates = [];
+        const codes = new Set();
+        for (const row of details.skus) {
+          const code = intakeText(row.code, 80, 'SKU 编号', true);
+          if (codes.has(code)) throw new CatalogIntakeError('同一 SKU 的补充资料不能重复。');
+          codes.add(code);
+          const existing = known.get(code);
+          if (existing) skuUpdates.push({ ...row, id: existing });
+          else skus.push(row);
+        }
+        const input = intakeDraftDetails({ ...details.fields, skus, skuUpdates });
+        const saved = await updateCatalogDraft(db, { workspace: product.workspace_id, product: product.id }, product.revision, input, id);
+        return { kind: 'chat-details', products: [saved], changed: saved.revision !== product.revision, replay: false };
+      }, signal);
+    },
     async manual(session, input, approval, signal) {
       const product = intakeProduct(input, true);
       const digest = hash(JSON.stringify(product));
@@ -218,4 +272,5 @@ export function registerCatalogIntake(ctx, pool, options) {
   ctx.effect(() => ctx.connection.fetch.register({
     path: sourcePath, methods: ['POST'], requestBody: 'streaming', fetch: catalogIntakeHandler(intake, 'source'),
   }));
+  return intake;
 }
